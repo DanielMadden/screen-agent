@@ -7,11 +7,32 @@ from screen_agent.inspectors import inspect_accessibility, inspect_ocr
 from screen_agent.models import Observation, now_iso
 
 
+def ocr_coordinate_scale(
+    screenshot_path: object,
+    screen_size: tuple[int, int] | None,
+) -> tuple[float, float]:
+    if screenshot_path is None or screen_size is None:
+        return (1.0, 1.0)
+    try:
+        from PIL import Image
+
+        with Image.open(screenshot_path) as image:
+            pixel_width, pixel_height = image.size
+    except Exception:
+        return (1.0, 1.0)
+    if pixel_width <= 0 or pixel_height <= 0:
+        return (1.0, 1.0)
+    return (screen_size[0] / pixel_width, screen_size[1] / pixel_height)
+
+
 def observe(*, keep_artifact: bool = False, include_ocr: bool = True) -> Observation:
     capture = capture_screen(keep_artifact=keep_artifact)
     candidates, notes = inspect_accessibility()
     if include_ocr:
-        ocr_candidates, ocr_notes = inspect_ocr(capture.screenshot_path)
+        ocr_candidates, ocr_notes = inspect_ocr(
+            capture.screenshot_path,
+            coordinate_scale=ocr_coordinate_scale(capture.screenshot_path, capture.screen_size),
+        )
         candidates.extend(ocr_candidates)
         notes.extend(ocr_notes)
     notes.extend(capture.notes)

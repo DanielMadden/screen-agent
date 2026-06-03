@@ -69,7 +69,21 @@ return outputLines
     return candidates, []
 
 
-def inspect_ocr(screenshot_path: Path | None, limit: int = 200) -> tuple[list[TargetCandidate], list[str]]:
+def scaled_bounds(bounds: Bounds, scale_x: float, scale_y: float) -> Bounds:
+    return Bounds(
+        x=round(bounds.x * scale_x),
+        y=round(bounds.y * scale_y),
+        width=max(1, round(bounds.width * scale_x)),
+        height=max(1, round(bounds.height * scale_y)),
+    )
+
+
+def inspect_ocr(
+    screenshot_path: Path | None,
+    *,
+    coordinate_scale: tuple[float, float] = (1.0, 1.0),
+    limit: int = 200,
+) -> tuple[list[TargetCandidate], list[str]]:
     if screenshot_path is None:
         return [], ["OCR skipped because no screenshot is available."]
     if shutil.which("tesseract") is None:
@@ -96,11 +110,15 @@ def inspect_ocr(screenshot_path: Path | None, limit: int = 200) -> tuple[list[Ta
             confidence = float(row.get("conf") or -1)
             if confidence < 0:
                 continue
-            bounds = Bounds(
-                int(float(row.get("left") or 0)),
-                int(float(row.get("top") or 0)),
-                int(float(row.get("width") or 1)),
-                int(float(row.get("height") or 1)),
+            bounds = scaled_bounds(
+                Bounds(
+                    int(float(row.get("left") or 0)),
+                    int(float(row.get("top") or 0)),
+                    int(float(row.get("width") or 1)),
+                    int(float(row.get("height") or 1)),
+                ),
+                coordinate_scale[0],
+                coordinate_scale[1],
             )
         except ValueError:
             continue
