@@ -1,0 +1,28 @@
+"""Observation orchestration."""
+
+from __future__ import annotations
+
+from screen_agent.capture import capture_screen, cleanup_capture
+from screen_agent.inspectors import inspect_accessibility, inspect_ocr
+from screen_agent.models import Observation, now_iso
+
+
+def observe(*, keep_artifact: bool = False, include_ocr: bool = True) -> Observation:
+    capture = capture_screen(keep_artifact=keep_artifact)
+    candidates, notes = inspect_accessibility()
+    if include_ocr:
+        ocr_candidates, ocr_notes = inspect_ocr(capture.screenshot_path)
+        candidates.extend(ocr_candidates)
+        notes.extend(ocr_notes)
+    notes.extend(capture.notes)
+    screenshot_path = str(capture.screenshot_path) if capture.screenshot_path and keep_artifact else None
+    if not keep_artifact:
+        cleanup_capture(capture.screenshot_path, keep_artifact=False)
+    return Observation(
+        timestamp=now_iso(),
+        active_app=capture.active_app,
+        screen_size=capture.screen_size,
+        candidates=candidates,
+        screenshot_path=screenshot_path,
+        notes=notes,
+    )

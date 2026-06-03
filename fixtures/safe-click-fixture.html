@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>screen-agent Safe Click Fixture</title>
+    <style>
+      body {
+        align-items: center;
+        display: flex;
+        font-family: system-ui, sans-serif;
+        height: 100vh;
+        justify-content: center;
+        margin: 0;
+      }
+
+      button {
+        background: #0f766e;
+        border: 0;
+        border-radius: 6px;
+        color: white;
+        cursor: pointer;
+        font-size: 22px;
+        padding: 18px 28px;
+      }
+
+      output {
+        display: block;
+        font-size: 18px;
+        margin-top: 18px;
+        text-align: center;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <button id="test-button" type="button">Test Button</button>
+      <output id="result">Waiting</output>
+    </main>
+    <script>
+      document.getElementById("test-button").addEventListener("click", () => {
+        document.getElementById("result").textContent = "Clicked";
+      });
+    </script>
+  </body>
+</html>
