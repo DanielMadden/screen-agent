@@ -5,8 +5,10 @@ from __future__ import annotations
 import shutil
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
+
+from screen_agent.models import Bounds, CaptureMode
 
 
 @dataclass(frozen=True)
@@ -14,7 +16,18 @@ class CaptureResult:
     screenshot_path: Path | None
     active_app: str | None
     screen_size: tuple[int, int] | None
+    capture_mode: CaptureMode
+    active_window: dict[str, object] | None
     notes: list[str]
+
+
+@dataclass(frozen=True)
+class WindowInfo:
+    window_id: int
+    owner_name: str
+    title: str | None
+    bounds: Bounds
+    pid: int | None = None
 
 
 def command_exists(command: str) -> bool:
@@ -46,9 +59,65 @@ def screen_size() -> tuple[int, int] | None:
         return None
 
 
-def capture_screen(*, keep_artifact: bool = False) -> CaptureResult:
+def active_window_info() -> tuple[WindowInfo | None, list[str]]:
+    notes: list[str] = []
+    owner_name = active_app_name()
+    if not owner_name:
+        return None, ["active app name unavailable; cannot resolve active window."]
+    try:
+        from Quartz import (  # type: ignore
+            CGWindowListCopyWindowInfo,
+            kCGNullWindowID,
+            kCGWindowListOptionOnScreenOnly,
+        )
+    except Exception as exc:
+        return None, [f"Quartz window APIs unavailable: {exc}"]
+
+    try:
+        windows = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID)
+    except Exception as exc:
+        return None, [f"CGWindowListCopyWindowInfo failed: {exc}"]
+
+    for window in windows or []:
+        if window.get("kCGWindowLayer") != 0:
+            continue
+        if window.get("kCGWindowOwnerName") != owner_name:
+            continue
+        bounds = window.get("kCGWindowBounds") or {}
+        width = int(bounds.get("Width", 0))
+        height = int(bounds.get("Height", 0))
+        if width <= 1 or height <= 1:
+            continue
+        return (
+            WindowInfo(
+                window_id=int(window.get("kCGWindowNumber")),
+                owner_name=owner_name,
+                title=window.get("kCGWindowName") or None,
+                bounds=Bounds(
+                    int(bounds.get("X", 0)),
+                    int(bounds.get("Y", 0)),
+                    width,
+                    height,
+                ),
+                pid=window.get("kCGWindowOwnerPID"),
+            ),
+            notes,
+        )
+    return None, [f"no on-screen layer-0 window found for active app {owner_name!r}."]
+
+
+def capture_screen(*, keep_artifact: bool = False, mode: CaptureMode = "screen") -> CaptureResult:
     notes: list[str] = []
     screenshot_path: Path | None = None
+    active_window: WindowInfo | None = None
+    capture_args = ["screencapture", "-x"]
+    if mode == "active-window":
+        active_window, window_notes = active_window_info()
+        notes.extend(window_notes)
+        if active_window:
+            capture_args.extend(["-l", str(active_window.window_id)])
+        else:
+            notes.append("falling back to full-screen capture because active-window capture is unavailable.")
     if not command_exists("screencapture"):
         notes.append("screencapture command is unavailable.")
     else:
@@ -62,7 +131,7 @@ def capture_screen(*, keep_artifact: bool = False) -> CaptureResult:
             handle.close()
             screenshot_path = Path(handle.name)
         try:
-            subprocess.run(["screencapture", "-x", str(screenshot_path)], check=True, timeout=10)
+            subprocess.run([*capture_args, str(screenshot_path)], check=True, timeout=10)
         except subprocess.SubprocessError as exc:
             notes.append(f"screenshot capture failed: {exc}")
             screenshot_path = None
@@ -71,6 +140,8 @@ def capture_screen(*, keep_artifact: bool = False) -> CaptureResult:
         screenshot_path=screenshot_path,
         active_app=active_app_name(),
         screen_size=screen_size(),
+        capture_mode=mode,
+        active_window=asdict(active_window) if active_window else None,
         notes=notes,
     )
 

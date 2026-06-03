@@ -13,6 +13,14 @@ V1 is CLI-first and intentionally constrained: it can inspect the current screen
 propose one click target, and execute exactly one click only when `--approve` is
 provided. It does not run autonomous loops.
 
+V2 adds tiered control backends:
+
+1. `dom`: explicit Chrome extension bridge for page candidates and approved DOM
+   clicks.
+2. `accessibility`: macOS Accessibility inspection and best-effort control.
+3. `window-vision`: active-window screenshot, OCR, and optional Ollama vision.
+4. `cursor`: physical cursor fallback behind an explicit control lease.
+
 ## Quickstart
 
 ```bash
@@ -26,9 +34,9 @@ Useful commands:
 
 ```bash
 screen-agent capture --active-window --dry-run
-screen-agent inspect --dry-run
-screen-agent propose "click the test button"
-screen-agent click "click the test button" --approve
+screen-agent inspect --backend accessibility --dry-run
+screen-agent propose "click the test button" --backend window-vision
+screen-agent click "click the test button" --backend cursor --lease --approve
 ```
 
 Screenshots are temporary by default and are deleted unless `--keep-artifact` is
@@ -44,17 +52,33 @@ for first-run validation.
 - `local`: default provider using macOS accessibility signals, OCR, and
   heuristic matching.
 - `ollama`: local model status detection through `http://127.0.0.1:11434`.
-  Vision reasoning is reported as unavailable until a model such as
-  `qwen2.5vl` is installed.
+  Vision reasoning uses `qwen2.5vl:latest` when `--provider ollama-vision` is
+  selected.
 - `openai`: adapter status is present but screenshot reasoning is opt-in only.
   Set `SCREEN_AGENT_ALLOW_OPENAI_SCREENSHOTS=true` and `OPENAI_API_KEY` before
   enabling it.
 
+## Chrome Extension Bridge
+
+The browser bridge is explicit and permission-based. It is not a stealth or
+anti-detection layer.
+
+1. Run `screen-agent bridge serve-dom`.
+2. Open `chrome://extensions`.
+3. Enable Developer Mode.
+4. Load unpacked extension from `extension/chrome-extension`.
+5. Run `screen-agent inspect --backend dom --dry-run`.
+
+The extension reports visible interactive element metadata to localhost. Runtime
+state is written under `.screen-agent/`, which is ignored by git.
+
 ## Safety Model
 
-The project defaults to one-action-at-a-time operation with explicit confirmation
-gates before desktop UI actions. It must not copy secrets, raw browser profile
-data, auth tokens, passwords, private keys, screenshots with sensitive content,
-or other sensitive material into logs or git.
+The project defaults to one-action-at-a-time operation with explicit
+confirmation gates before desktop UI actions. Physical cursor control requires a
+modal lease when `--lease` is used, and returns control with a notification. It
+must not copy secrets, raw browser profile data, auth tokens, passwords, private
+keys, screenshots with sensitive content, or other sensitive material into logs
+or git.
 
 See [`docs/safety.md`](docs/safety.md) before adding real screen control.

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from screen_agent.capture import capture_screen, cleanup_capture
 from screen_agent.inspectors import inspect_accessibility, inspect_ocr
-from screen_agent.models import Observation, now_iso
+from screen_agent.models import CaptureMode, Observation, now_iso
 
 
 def ocr_coordinate_scale(
@@ -25,9 +25,20 @@ def ocr_coordinate_scale(
     return (screen_size[0] / pixel_width, screen_size[1] / pixel_height)
 
 
-def observe(*, keep_artifact: bool = False, include_ocr: bool = True) -> Observation:
-    capture = capture_screen(keep_artifact=keep_artifact)
-    candidates, notes = inspect_accessibility()
+def observe(
+    *,
+    keep_artifact: bool = False,
+    include_ocr: bool = True,
+    capture_mode: CaptureMode = "screen",
+    include_accessibility: bool = True,
+) -> Observation:
+    capture = capture_screen(keep_artifact=keep_artifact, mode=capture_mode)
+    candidates = []
+    notes = []
+    if include_accessibility:
+        accessibility_candidates, accessibility_notes = inspect_accessibility()
+        candidates.extend(accessibility_candidates)
+        notes.extend(accessibility_notes)
     if include_ocr:
         ocr_candidates, ocr_notes = inspect_ocr(
             capture.screenshot_path,
@@ -45,5 +56,7 @@ def observe(*, keep_artifact: bool = False, include_ocr: bool = True) -> Observa
         screen_size=capture.screen_size,
         candidates=candidates,
         screenshot_path=screenshot_path,
+        capture_mode=capture.capture_mode,
+        active_window=capture.active_window,
         notes=notes,
     )

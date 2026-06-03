@@ -35,7 +35,7 @@ def ollama_status(settings: Settings) -> ProviderStatus:
         return ProviderStatus(
             "ollama",
             True,
-            "Ollama is running, but no vision model was detected. Recommended: ollama pull qwen2.5vl",
+            "Ollama is running, but no vision model was detected. Recommended: ollama pull qwen2.5vl:latest",
         )
     return ProviderStatus("ollama", True, "Ollama is running, but no models are installed.")
 

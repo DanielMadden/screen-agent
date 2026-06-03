@@ -7,6 +7,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from typing import Any
+
 from screen_agent.models import Bounds, TargetCandidate
 
 
@@ -16,18 +18,32 @@ def inspect_accessibility(limit: int = 120) -> tuple[list[TargetCandidate], list
     This requires Accessibility permission for the terminal/Codex host. If
     permission is missing, V1 degrades to OCR without failing the whole command.
     """
-    script = """
-set outputLines to {}
+    script = f"""
+set outputLines to {{}}
+set maxItems to {limit}
+
 tell application "System Events"
   set frontProc to first process whose frontmost is true
   repeat with w in windows of frontProc
-    repeat with e in UI elements of w
+    repeat with e in entire contents of w
+      if (count of outputLines) is greater than or equal to maxItems then exit repeat
       try
-        set nm to name of e as text
+        set nm to ""
+        try
+          set nm to name of e as text
+        end try
+        if nm is "" then
+          try
+            set nm to value of e as text
+          end try
+        end if
+        set roleName to ""
+        try
+          set roleName to role of e as text
+        end try
         if nm is not "" then
           set pos to position of e
           set sz to size of e
-          set roleName to role of e as text
           set end of outputLines to nm & tab & roleName & tab & (item 1 of pos as text) & tab & (item 2 of pos as text) & tab & (item 1 of sz as text) & tab & (item 2 of sz as text)
         end if
       end try
@@ -67,6 +83,41 @@ return outputLines
             ).normalized()
         )
     return candidates, []
+
+
+def normalize_dom_candidates(payload: dict[str, Any], limit: int = 400) -> list[TargetCandidate]:
+    candidates: list[TargetCandidate] = []
+    for item in payload.get("candidates", [])[:limit]:
+        label = str(item.get("label") or "").strip()
+        rect = item.get("bounds") or {}
+        selector = item.get("selector")
+        if not label or not selector:
+            continue
+        try:
+            bounds = Bounds(
+                int(round(float(rect.get("x", 0)))),
+                int(round(float(rect.get("y", 0)))),
+                int(round(float(rect.get("width", 1)))),
+                int(round(float(rect.get("height", 1)))),
+            )
+        except (TypeError, ValueError):
+            continue
+        candidates.append(
+            TargetCandidate(
+                label=label,
+                source="dom",
+                bounds=bounds,
+                confidence=0.95,
+                role=str(item.get("role") or item.get("tag") or "dom"),
+                metadata={
+                    "backend": "dom",
+                    "selector": selector,
+                    "tab_url": payload.get("url"),
+                    "tab_title": payload.get("title"),
+                },
+            ).normalized()
+        )
+    return candidates
 
 
 def scaled_bounds(bounds: Bounds, scale_x: float, scale_y: float) -> Bounds:

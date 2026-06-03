@@ -6,9 +6,11 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-TargetSource = Literal["accessibility", "ocr", "vision", "manual"]
+TargetSource = Literal["accessibility", "ocr", "vision", "dom", "manual"]
 ActionType = Literal["click", "type", "scroll", "wait", "none"]
 RiskLevel = Literal["safe", "confirm", "blocked"]
+BackendName = Literal["auto", "dom", "accessibility", "window-vision", "cursor"]
+CaptureMode = Literal["screen", "active-window"]
 
 
 def now_iso() -> str:
@@ -63,6 +65,8 @@ class Observation:
     screen_size: tuple[int, int] | None
     candidates: list[TargetCandidate]
     screenshot_path: str | None = None
+    capture_mode: CaptureMode = "screen"
+    active_window: dict[str, Any] | None = None
     notes: list[str] = field(default_factory=list)
 
     def summary(self) -> dict[str, Any]:
@@ -71,6 +75,8 @@ class Observation:
             "active_app": self.active_app,
             "screen_size": self.screen_size,
             "candidate_count": len(self.candidates),
+            "capture_mode": self.capture_mode,
+            "active_window": self.active_window,
             "notes": self.notes,
             "has_screenshot": self.screenshot_path is not None,
         }
@@ -86,6 +92,7 @@ class ActionProposal:
     reason: str
     risk_level: RiskLevel
     provider: str
+    backend: BackendName = "cursor"
     approval_required: bool = True
 
     def to_public_dict(self) -> dict[str, Any]:
@@ -111,3 +118,27 @@ class ActionResult:
 
     def to_public_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+@dataclass(frozen=True)
+class ControlLease:
+    lease_id: str
+    backend: BackendName
+    instruction: str
+    requested_action: ActionProposal
+    started_at: str
+    active_app: str | None
+    active_window: dict[str, Any] | None
+    approved: bool = False
+    ended_at: str | None = None
+    takeover_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class PausedFlowState:
+    instruction: str
+    observation_summary: dict[str, Any]
+    proposal: dict[str, Any]
+    backend: BackendName
+    pause_reason: str
+    timestamp: str

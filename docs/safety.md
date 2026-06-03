@@ -27,5 +27,10 @@ Do not collect, log, commit, or transmit:
 - Take one action, then observe again.
 - Prefer dry-run mode until the action planner is reliable.
 - Require visible target confirmation before clicking coordinates.
+- Prefer DOM, Accessibility, or app-native actions before physical cursor
+  fallback.
+- Require a modal control lease before physical cursor fallback in normal use.
+- Pause and preserve last-step state when sustained user movement is detected
+  during a cursor lease.
 - Stop when the UI is ambiguous, a modal asks for confirmation, or a task reaches a risky boundary.
 - Keep an audit log of high-level actions, not sensitive screen contents.

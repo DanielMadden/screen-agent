@@ -16,6 +16,7 @@ def proposal_trace(proposal: ActionProposal, *, approved: bool | None = None) ->
         "instruction": proposal.instruction,
         "action_type": proposal.action_type,
         "provider": proposal.provider,
+        "backend": proposal.backend,
         "confidence": round(proposal.confidence, 4),
         "risk_level": proposal.risk_level,
         "approved": approved,
