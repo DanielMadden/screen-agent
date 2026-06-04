@@ -42,6 +42,9 @@ def _json_response(handler: BaseHTTPRequestHandler, status: int, payload: dict[s
     body = json.dumps(payload).encode("utf-8")
     handler.send_response(status)
     handler.send_header("Content-Type", "application/json")
+    handler.send_header("Access-Control-Allow-Origin", "*")
+    handler.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+    handler.send_header("Access-Control-Allow-Headers", "Content-Type")
     handler.send_header("Content-Length", str(len(body)))
     handler.end_headers()
     handler.wfile.write(body)
@@ -51,6 +54,9 @@ def make_handler(config: DomBridgeConfig) -> type[BaseHTTPRequestHandler]:
     class DomBridgeHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             return
+
+        def do_OPTIONS(self) -> None:
+            _json_response(self, 204, {})
 
         def do_POST(self) -> None:
             if self.path != "/report":

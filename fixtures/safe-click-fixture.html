@@ -5,40 +5,147 @@
     <title>screen-agent Safe Click Fixture</title>
     <style>
       body {
-        align-items: center;
-        display: flex;
+        background: #f6f4ef;
         font-family: system-ui, sans-serif;
-        height: 100vh;
-        justify-content: center;
         margin: 0;
+        min-height: 100vh;
       }
 
-      button {
+      main {
+        margin: 0 auto;
+        max-width: 920px;
+        padding: 48px 24px;
+      }
+
+      h1 {
+        font-size: 28px;
+        margin: 0 0 8px;
+      }
+
+      p {
+        color: #49453f;
+        margin: 0 0 24px;
+      }
+
+      .panel {
+        background: #ffffff;
+        border: 1px solid #dad4ca;
+        border-radius: 8px;
+        padding: 24px;
+      }
+
+      .grid {
+        display: grid;
+        gap: 14px;
+        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      }
+
+      button,
+      a.control,
+      [role="button"] {
+        align-items: center;
         background: #0f766e;
         border: 0;
         border-radius: 6px;
         color: white;
         cursor: pointer;
+        display: inline-flex;
+        font-size: 16px;
+        font-weight: 650;
+        gap: 8px;
+        justify-content: center;
+        min-height: 48px;
+        padding: 12px 16px;
+        text-decoration: none;
+      }
+
+      button.secondary {
+        background: #374151;
+      }
+
+      button.warning {
+        background: #b45309;
+      }
+
+      button.icon-only {
+        aspect-ratio: 1;
+        background: #1f2937;
         font-size: 22px;
-        padding: 18px 28px;
+        min-height: 52px;
+        padding: 0;
+      }
+
+      .ghost {
+        background: #ffffff;
+        border: 1px solid #9ca3af;
+        color: #111827;
+      }
+
+      .link-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-top: 18px;
+      }
+
+      .result-board {
+        background: #f9fafb;
+        border: 1px solid #e5e7eb;
+        border-radius: 8px;
+        margin-top: 22px;
+        padding: 16px;
       }
 
       output {
         display: block;
         font-size: 18px;
-        margin-top: 18px;
-        text-align: center;
+        min-height: 28px;
       }
     </style>
   </head>
   <body>
     <main>
-      <button id="test-button" type="button">Test Button</button>
-      <output id="result">Waiting</output>
+      <h1>screen-agent Safe Click Fixture</h1>
+      <p>Local-only page for testing DOM, accessibility, vision, and cursor actions.</p>
+
+      <section class="panel">
+        <div class="grid">
+          <button id="test-button" type="button" data-result="Clicked Test Button">Test Button</button>
+          <button id="save-button" class="secondary" type="button" data-result="Clicked Save Draft">Save Draft</button>
+          <button id="archive-button" class="warning" type="button" data-result="Clicked Archive Item">Archive Item</button>
+          <button id="search-icon" class="icon-only" type="button" aria-label="Search" data-result="Clicked Search">⌕</button>
+          <button id="settings-icon" class="icon-only" type="button" title="Settings" data-result="Clicked Settings">⚙</button>
+          <button id="favorite-icon" class="icon-only" type="button" aria-label="Favorite star" data-result="Clicked Favorite">★</button>
+          <div id="role-button" class="ghost" role="button" tabindex="0" aria-label="Role Button" data-result="Clicked Role Button">Role Button</div>
+          <input id="name-input" aria-label="Customer name" placeholder="Customer name" />
+        </div>
+
+        <div class="link-row">
+          <a id="details-link" class="control" href="#details" data-result="Clicked Details Link">Details Link</a>
+          <a id="help-link" class="control ghost" href="#help" aria-label="Help center" data-result="Clicked Help Link">?</a>
+        </div>
+
+        <div class="result-board">
+          <output id="result">Waiting</output>
+        </div>
+      </section>
     </main>
     <script>
-      document.getElementById("test-button").addEventListener("click", () => {
-        document.getElementById("result").textContent = "Clicked";
+      const result = document.getElementById("result");
+
+      function markClick(event) {
+        const target = event.currentTarget;
+        result.textContent = target.dataset.result || `Clicked ${target.id}`;
+      }
+
+      document.querySelectorAll("[data-result]").forEach((element) => {
+        element.addEventListener("click", markClick);
+        element.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            element.click();
+          }
+        });
       });
     </script>
   </body>

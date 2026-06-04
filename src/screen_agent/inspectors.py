@@ -9,6 +9,7 @@ from pathlib import Path
 
 from typing import Any
 
+from screen_agent.capture import active_window_info
 from screen_agent.models import Bounds, TargetCandidate
 
 
@@ -18,6 +19,9 @@ def inspect_accessibility(limit: int = 120) -> tuple[list[TargetCandidate], list
     This requires Accessibility permission for the terminal/Codex host. If
     permission is missing, V1 degrades to OCR without failing the whole command.
     """
+    native_candidates, native_notes = inspect_accessibility_native(limit=limit)
+    if native_candidates or not any("unavailable" in note for note in native_notes):
+        return native_candidates, native_notes
     script = f"""
 set outputLines to {{}}
 set maxItems to {limit}
@@ -83,6 +87,139 @@ return outputLines
             ).normalized()
         )
     return candidates, []
+
+
+def _copy_ax_attribute(ax: Any, attribute: str) -> Any | None:
+    try:
+        import ApplicationServices as AS  # type: ignore
+
+        error, value = AS.AXUIElementCopyAttributeValue(ax, attribute, None)
+    except Exception:
+        return None
+    if error != 0:
+        return None
+    return value
+
+
+def _ax_point(value: Any) -> tuple[int, int] | None:
+    try:
+        import ApplicationServices as AS  # type: ignore
+
+        ok, point = AS.AXValueGetValue(value, AS.kAXValueCGPointType, None)
+    except Exception:
+        return None
+    if not ok:
+        return None
+    return int(round(point.x)), int(round(point.y))
+
+
+def _ax_size(value: Any) -> tuple[int, int] | None:
+    try:
+        import ApplicationServices as AS  # type: ignore
+
+        ok, size = AS.AXValueGetValue(value, AS.kAXValueCGSizeType, None)
+    except Exception:
+        return None
+    if not ok:
+        return None
+    return int(round(size.width)), int(round(size.height))
+
+
+def _bounds_close(bounds: Bounds, position: tuple[int, int], size: tuple[int, int]) -> bool:
+    return (
+        abs(bounds.x - position[0]) <= 32
+        and abs(bounds.y - position[1]) <= 32
+        and abs(bounds.width - size[0]) <= 64
+        and abs(bounds.height - size[1]) <= 64
+    )
+
+
+def _active_ax_windows(windows: Any, active_title: str | None, active_bounds: Bounds) -> list[Any]:
+    try:
+        window_list = list(windows)
+    except TypeError:
+        return []
+    selected: list[Any] = []
+    for window in window_list:
+        title = str(_copy_ax_attribute(window, "AXTitle") or "")
+        position = _ax_point(_copy_ax_attribute(window, "AXPosition"))
+        size = _ax_size(_copy_ax_attribute(window, "AXSize"))
+        title_matches = bool(active_title and active_title in title)
+        bounds_match = bool(position and size and _bounds_close(active_bounds, position, size))
+        if title_matches or bounds_match:
+            selected.append(window)
+    return selected or window_list[:1]
+
+
+def inspect_accessibility_native(limit: int = 120) -> tuple[list[TargetCandidate], list[str]]:
+    """Bounded macOS Accessibility inspection via AXUIElement APIs."""
+    try:
+        import ApplicationServices as AS  # type: ignore
+    except Exception as exc:
+        return [], [f"native accessibility unavailable: {exc}"]
+    try:
+        if not AS.AXIsProcessTrusted():
+            return [], ["accessibility permission is not trusted for this process."]
+    except Exception as exc:
+        return [], [f"accessibility trust check failed: {exc}"]
+
+    active_window, window_notes = active_window_info()
+    if not active_window or not active_window.pid:
+        return [], window_notes or ["active window unavailable for accessibility inspection."]
+
+    app = AS.AXUIElementCreateApplication(active_window.pid)
+    windows = _copy_ax_attribute(app, AS.kAXWindowsAttribute) or []
+    if not windows:
+        return [], [f"no accessibility windows found for {active_window.owner_name}."]
+    selected_windows = _active_ax_windows(windows, active_window.title, active_window.bounds)
+
+    max_nodes = max(limit * 12, 200)
+    candidates: list[TargetCandidate] = []
+    queue: list[tuple[Any, int]] = [(window, 0) for window in selected_windows[:3]]
+    visited = 0
+    notes = list(window_notes)
+
+    while queue and len(candidates) < limit and visited < max_nodes:
+        element, depth = queue.pop(0)
+        visited += 1
+
+        role = str(_copy_ax_attribute(element, AS.kAXRoleAttribute) or "")
+        label = (
+            _copy_ax_attribute(element, AS.kAXTitleAttribute)
+            or _copy_ax_attribute(element, AS.kAXDescriptionAttribute)
+            or _copy_ax_attribute(element, AS.kAXValueAttribute)
+            or ""
+        )
+        label = str(label).strip()
+        position = _ax_point(_copy_ax_attribute(element, AS.kAXPositionAttribute))
+        size = _ax_size(_copy_ax_attribute(element, AS.kAXSizeAttribute))
+        if label and position and size and size[0] > 0 and size[1] > 0:
+            candidates.append(
+                TargetCandidate(
+                    label=label,
+                    source="accessibility",
+                    bounds=Bounds(position[0], position[1], size[0], size[1]),
+                    confidence=0.9,
+                    role=role or "accessibility",
+                    metadata={
+                        "backend": "accessibility",
+                        "active_app": active_window.owner_name,
+                        "window_id": active_window.window_id,
+                    },
+                ).normalized()
+            )
+
+        if depth >= 8:
+            continue
+        children = _copy_ax_attribute(element, AS.kAXChildrenAttribute) or []
+        try:
+            queue.extend((child, depth + 1) for child in list(children)[:80])
+        except TypeError:
+            continue
+
+    if visited >= max_nodes and len(candidates) < limit:
+        notes.append(f"accessibility walk stopped after {visited} nodes.")
+    return candidates, notes
 
 
 def normalize_dom_candidates(payload: dict[str, Any], limit: int = 400) -> list[TargetCandidate]:
