@@ -17,6 +17,7 @@ class Settings:
     trace_path: Path
     paused_state_path: Path
     dom_state_path: Path
+    dom_registry_path: Path
     ollama_host: str
     openai_model: str
     openai_enabled: bool
@@ -33,6 +34,7 @@ def load_settings() -> Settings:
         trace_path=Path(os.getenv("SCREEN_AGENT_TRACE_PATH", ".screen-agent/traces.jsonl")),
         paused_state_path=Path(os.getenv("SCREEN_AGENT_PAUSED_STATE_PATH", ".screen-agent/paused.json")),
         dom_state_path=Path(os.getenv("SCREEN_AGENT_DOM_STATE_PATH", ".screen-agent/dom/latest.json")),
+        dom_registry_path=Path(os.getenv("SCREEN_AGENT_DOM_REGISTRY_PATH", ".screen-agent/dom/tabs.json")),
         ollama_host=os.getenv("SCREEN_AGENT_OLLAMA_HOST", "http://127.0.0.1:11434"),
         openai_model=os.getenv("SCREEN_AGENT_OPENAI_MODEL", "computer-use-preview"),
         openai_enabled=os.getenv("SCREEN_AGENT_ALLOW_OPENAI_SCREENSHOTS", "").lower()

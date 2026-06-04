@@ -83,7 +83,11 @@ async function report() {
 
 async function pollCommand() {
   try {
-    const response = await fetch(`${BRIDGE_ORIGIN}/command`);
+    const params = new URLSearchParams({
+      url: location.href,
+      title: document.title
+    });
+    const response = await fetch(`${BRIDGE_ORIGIN}/command?${params.toString()}`);
     const command = await response.json();
     if (command.action === "click" && command.selector) {
       const element = document.querySelector(command.selector);

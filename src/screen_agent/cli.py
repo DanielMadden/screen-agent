@@ -7,7 +7,7 @@ import json
 from dataclasses import asdict
 
 from screen_agent.backends import execute_with_backend, normalize_backend, propose_auto
-from screen_agent.capture import capture_screen, cleanup_capture
+from screen_agent.capture import capture_screen, cleanup_capture, list_windows
 from screen_agent.config import load_settings
 from screen_agent.dom_bridge import DomBridgeConfig, serve_dom_bridge
 from screen_agent.logging import append_trace, proposal_trace, result_trace
@@ -40,7 +40,7 @@ def cmd_status(_: argparse.Namespace) -> int:
 
 def cmd_capture(args: argparse.Namespace) -> int:
     mode = "active-window" if args.active_window else "screen"
-    capture = capture_screen(keep_artifact=args.keep_artifact, mode=mode)
+    capture = capture_screen(keep_artifact=args.keep_artifact, mode=mode, window_id=args.window_id)
     payload = {
         "active_app": capture.active_app,
         "screen_size": capture.screen_size,
@@ -55,17 +55,44 @@ def cmd_capture(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_windows(args: argparse.Namespace) -> int:
+    windows, notes = list_windows(on_screen_only=not args.all)
+    if args.app:
+        windows = [window for window in windows if args.app.lower() in window.owner_name.lower()]
+    print_json(
+        {
+            "windows": [
+                {
+                    "window_id": window.window_id,
+                    "owner_name": window.owner_name,
+                    "title": window.title,
+                    "bounds": asdict(window.bounds),
+                    "pid": window.pid,
+                }
+                for window in windows
+            ],
+            "notes": notes,
+        }
+    )
+    return 0
+
+
 def cmd_inspect(args: argparse.Namespace) -> int:
     settings = load_settings()
     backend = normalize_backend(args.backend or settings.backend)
     if backend in {"auto", "cursor"}:
-        observation = observe(keep_artifact=args.keep_artifact, include_ocr=not args.no_ocr)
+        observation = observe(
+            keep_artifact=args.keep_artifact,
+            include_ocr=not args.no_ocr,
+            window_id=args.window_id,
+        )
     elif backend == "window-vision":
         observation = observe(
             keep_artifact=args.keep_artifact,
             include_ocr=not args.no_ocr,
             include_accessibility=False,
             capture_mode="active-window",
+            window_id=args.window_id,
         )
     elif backend == "accessibility":
         observation = observe(
@@ -73,6 +100,7 @@ def cmd_inspect(args: argparse.Namespace) -> int:
             include_ocr=False,
             include_accessibility=True,
             capture_mode="screen",
+            window_id=args.window_id,
         )
     else:
         observation, _proposal = propose_auto(
@@ -81,6 +109,9 @@ def cmd_inspect(args: argparse.Namespace) -> int:
             settings,
             keep_artifact=args.keep_artifact,
             include_ocr=not args.no_ocr,
+            window_id=args.window_id,
+            target_url=args.target_url,
+            target_title=args.target_title,
         )
     print_json(
         {
@@ -111,6 +142,9 @@ def cmd_propose(args: argparse.Namespace) -> int:
         settings,
         keep_artifact=args.keep_artifact,
         include_ocr=not args.no_ocr,
+        window_id=args.window_id,
+        target_url=args.target_url,
+        target_title=args.target_title,
     )
     append_trace(settings.trace_path, proposal_trace(proposal, approved=False))
     print_json(proposal.to_public_dict())
@@ -128,6 +162,9 @@ def cmd_click(args: argparse.Namespace) -> int:
         settings,
         keep_artifact=args.keep_artifact,
         include_ocr=not args.no_ocr,
+        window_id=args.window_id,
+        target_url=args.target_url,
+        target_title=args.target_title,
     )
     print_json({"proposal": proposal.to_public_dict()})
     result = execute_with_backend(
@@ -136,6 +173,8 @@ def cmd_click(args: argparse.Namespace) -> int:
         approved=args.approve,
         settings=settings,
         lease=args.lease,
+        target_url=args.target_url,
+        target_title=args.target_title,
     )
     append_trace(settings.trace_path, result_trace(result))
     print_json({"result": result.to_public_dict()})
@@ -157,15 +196,24 @@ def build_parser() -> argparse.ArgumentParser:
 
     capture = subcommands.add_parser("capture", help="Capture screen metadata.")
     capture.add_argument("--active-window", action="store_true", help="Accepted for V1 compatibility.")
+    capture.add_argument("--window-id", type=int, help="Capture a specific macOS window id.")
     capture.add_argument("--dry-run", action="store_true", help="Print metadata without taking action.")
     capture.add_argument("--keep-artifact", action="store_true", help="Keep screenshot artifact on disk.")
     capture.set_defaults(func=cmd_capture)
+
+    windows = subcommands.add_parser("windows", help="List targetable macOS windows.")
+    windows.add_argument("--all", action="store_true", help="Include off-screen/minimized windows when reported.")
+    windows.add_argument("--app", help="Filter by app owner name.")
+    windows.set_defaults(func=cmd_windows)
 
     inspect = subcommands.add_parser("inspect", help="Inspect visible target candidates.")
     inspect.add_argument("--dry-run", action="store_true", help="Accepted for V1 compatibility.")
     inspect.add_argument("--keep-artifact", action="store_true", help="Keep screenshot artifact on disk.")
     inspect.add_argument("--no-ocr", action="store_true", help="Skip OCR inspection.")
     inspect.add_argument("--backend", choices=["auto", "dom", "accessibility", "window-vision", "cursor"])
+    inspect.add_argument("--window-id", type=int, help="Target a specific macOS window id.")
+    inspect.add_argument("--target-url", help="Target a DOM tab/report whose URL contains this value.")
+    inspect.add_argument("--target-title", help="Target a DOM tab/report whose title contains this value.")
     inspect.add_argument("--limit", type=int, default=40)
     inspect.set_defaults(func=cmd_inspect)
 
@@ -175,6 +223,9 @@ def build_parser() -> argparse.ArgumentParser:
     propose.add_argument("--no-ocr", action="store_true", help="Skip OCR inspection.")
     propose.add_argument("--backend", choices=["auto", "dom", "accessibility", "window-vision", "cursor"])
     propose.add_argument("--provider", choices=["local", "ollama-vision", "openai"])
+    propose.add_argument("--window-id", type=int, help="Target a specific macOS window id.")
+    propose.add_argument("--target-url", help="Target a DOM tab/report whose URL contains this value.")
+    propose.add_argument("--target-title", help="Target a DOM tab/report whose title contains this value.")
     propose.set_defaults(func=cmd_propose)
 
     click = subcommands.add_parser("click", help="Execute one approved click.")
@@ -185,6 +236,9 @@ def build_parser() -> argparse.ArgumentParser:
     click.add_argument("--no-ocr", action="store_true", help="Skip OCR inspection.")
     click.add_argument("--backend", choices=["auto", "dom", "accessibility", "window-vision", "cursor"])
     click.add_argument("--provider", choices=["local", "ollama-vision", "openai"])
+    click.add_argument("--window-id", type=int, help="Target a specific macOS window id.")
+    click.add_argument("--target-url", help="Target a DOM tab/report whose URL contains this value.")
+    click.add_argument("--target-title", help="Target a DOM tab/report whose title contains this value.")
     click.set_defaults(func=cmd_click)
 
     bridge = subcommands.add_parser("bridge", help="Run local bridge services.")

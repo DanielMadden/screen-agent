@@ -68,9 +68,17 @@ def propose_for_backend(
     *,
     keep_artifact: bool = False,
     include_ocr: bool = True,
+    window_id: int | None = None,
+    target_url: str | None = None,
+    target_title: str | None = None,
 ) -> tuple[Observation, ActionProposal]:
     if backend == "dom":
-        candidates, notes = read_dom_candidates(settings.dom_state_path)
+        candidates, notes = read_dom_candidates(
+            settings.dom_state_path,
+            registry_path=settings.dom_registry_path,
+            target_url=target_url,
+            target_title=target_title,
+        )
         observation = observation_from_candidates(candidates, notes, "dom")
         proposal = propose_click(instruction, observation, provider="dom")
         return observation, proposal_for_backend(proposal, "dom")
@@ -81,18 +89,20 @@ def propose_for_backend(
             include_ocr=False,
             include_accessibility=True,
             capture_mode="screen",
+            window_id=window_id,
         )
         proposal = propose_click(instruction, observation, provider="accessibility")
         return observation, proposal_for_backend(proposal, "accessibility")
 
     if backend == "window-vision":
-        capture = capture_screen(keep_artifact=True, mode="active-window")
+        capture = capture_screen(keep_artifact=True, mode="active-window", window_id=window_id)
         screenshot_path = Path(capture.screenshot_path) if capture.screenshot_path else None
         observation = observe(
             keep_artifact=keep_artifact,
             include_ocr=include_ocr,
             include_accessibility=False,
             capture_mode="active-window",
+            window_id=window_id,
         )
         if settings.provider == "ollama-vision":
             proposal, notes = propose_with_ollama_vision(instruction, observation, screenshot_path, settings)
@@ -109,6 +119,7 @@ def propose_for_backend(
         include_ocr=include_ocr,
         include_accessibility=True,
         capture_mode="screen",
+        window_id=window_id,
     )
     proposal = propose_click(instruction, observation, provider="cursor")
     return observation, proposal_for_backend(proposal, "cursor")
@@ -136,6 +147,9 @@ def propose_auto(
     *,
     keep_artifact: bool = False,
     include_ocr: bool = True,
+    window_id: int | None = None,
+    target_url: str | None = None,
+    target_title: str | None = None,
 ) -> tuple[Observation, ActionProposal]:
     last_observation: Observation | None = None
     last_proposal: ActionProposal | None = None
@@ -146,6 +160,9 @@ def propose_auto(
             settings,
             keep_artifact=keep_artifact,
             include_ocr=include_ocr,
+            window_id=window_id,
+            target_url=target_url,
+            target_title=target_title,
         )
         last_observation, last_proposal = observation, proposal
         if proposal.target is not None and proposal.risk_level != "blocked":
@@ -154,11 +171,24 @@ def propose_auto(
     return last_observation, last_proposal
 
 
-def execute_dom(proposal: ActionProposal, observation: Observation, settings: Settings) -> ActionResult:
+def execute_dom(
+    proposal: ActionProposal,
+    observation: Observation,
+    settings: Settings,
+    *,
+    target_url: str | None = None,
+    target_title: str | None = None,
+) -> ActionResult:
     selector = proposal.target.metadata.get("selector") if proposal.target else None
     if not selector:
         return ActionResult(False, proposal, observation.summary(), None, "DOM target has no selector.")
-    write_dom_command(settings.dom_state_path.parent / "command.json", selector)
+    metadata = proposal.target.metadata if proposal.target else {}
+    write_dom_command(
+        settings.dom_state_path.parent / "command.json",
+        selector,
+        target_url=target_url or metadata.get("tab_url"),
+        target_title=target_title or metadata.get("tab_title"),
+    )
     return ActionResult(
         True,
         proposal,
@@ -205,11 +235,19 @@ def execute_with_backend(
     approved: bool,
     settings: Settings,
     lease: bool,
+    target_url: str | None = None,
+    target_title: str | None = None,
 ) -> ActionResult:
     if proposal.backend == "dom":
         if not approved:
             return ActionResult(False, proposal, observation.summary(), None, "Refusing DOM action without --approve.")
-        return execute_dom(proposal, observation, settings)
+        return execute_dom(
+            proposal,
+            observation,
+            settings,
+            target_url=target_url,
+            target_title=target_title,
+        )
     if proposal.backend == "accessibility":
         if not approved:
             return ActionResult(

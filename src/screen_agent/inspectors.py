@@ -266,10 +266,20 @@ def scaled_bounds(bounds: Bounds, scale_x: float, scale_y: float) -> Bounds:
     )
 
 
+def transform_bounds(bounds: Bounds, scale_x: float, scale_y: float, offset_x: int, offset_y: int) -> Bounds:
+    return Bounds(
+        x=offset_x + round(bounds.x * scale_x),
+        y=offset_y + round(bounds.y * scale_y),
+        width=max(1, round(bounds.width * scale_x)),
+        height=max(1, round(bounds.height * scale_y)),
+    )
+
+
 def inspect_ocr(
     screenshot_path: Path | None,
     *,
     coordinate_scale: tuple[float, float] = (1.0, 1.0),
+    coordinate_offset: tuple[int, int] = (0, 0),
     limit: int = 200,
 ) -> tuple[list[TargetCandidate], list[str]]:
     if screenshot_path is None:
@@ -298,7 +308,7 @@ def inspect_ocr(
             confidence = float(row.get("conf") or -1)
             if confidence < 0:
                 continue
-            bounds = scaled_bounds(
+            bounds = transform_bounds(
                 Bounds(
                     int(float(row.get("left") or 0)),
                     int(float(row.get("top") or 0)),
@@ -307,6 +317,8 @@ def inspect_ocr(
                 ),
                 coordinate_scale[0],
                 coordinate_scale[1],
+                coordinate_offset[0],
+                coordinate_offset[1],
             )
         except ValueError:
             continue

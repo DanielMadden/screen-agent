@@ -33,9 +33,13 @@ screen-agent status
 Useful commands:
 
 ```bash
+screen-agent windows --all --app "Google Chrome"
 screen-agent capture --active-window --dry-run
+screen-agent capture --window-id 123 --dry-run
 screen-agent inspect --backend accessibility --dry-run
+screen-agent inspect --backend dom --target-title "Safe Click Fixture" --dry-run
 screen-agent propose "click the test button" --backend window-vision
+screen-agent propose "click search" --backend dom --target-title "Safe Click Fixture"
 screen-agent click "click the test button" --backend cursor --lease --approve
 ```
 
@@ -70,7 +74,24 @@ anti-detection layer.
 5. Run `screen-agent inspect --backend dom --dry-run`.
 
 The extension reports visible interactive element metadata to localhost. Runtime
-state is written under `.screen-agent/`, which is ignored by git.
+state is written under `.screen-agent/`, which is ignored by git. After changing
+files under `extension/chrome-extension`, reload the unpacked extension in
+`chrome://extensions` so existing tabs use the latest content script.
+
+The DOM bridge keeps a local registry of reported tabs. Use `--target-url` or
+`--target-title` to inspect/propose/click against a specific reported tab instead
+of whichever page reported most recently:
+
+```bash
+screen-agent inspect --backend dom --target-title "Safe Click Fixture"
+screen-agent click "click settings" --backend dom --target-title "Safe Click Fixture" --approve
+```
+
+For macOS windows, use `screen-agent windows --all` to find a `window_id`, then
+pass it to capture/propose/click paths that use screenshot, OCR, vision, or
+accessibility signals. macOS can capture many windows by id, including some that
+are not frontmost, but minimized, protected, or non-renderable windows may still
+be unavailable.
 
 ## Safety Model
 

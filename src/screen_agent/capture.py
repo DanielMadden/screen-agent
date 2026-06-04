@@ -59,59 +59,100 @@ def screen_size() -> tuple[int, int] | None:
         return None
 
 
-def active_window_info() -> tuple[WindowInfo | None, list[str]]:
+def _window_from_cg_record(window: dict[str, object], owner_name: str | None = None) -> WindowInfo | None:
+    bounds = window.get("kCGWindowBounds") or {}
+    if not hasattr(bounds, "get"):
+        return None
+    width = int(bounds.get("Width", 0))
+    height = int(bounds.get("Height", 0))
+    if width <= 1 or height <= 1:
+        return None
+    window_id = window.get("kCGWindowNumber")
+    if window_id is None:
+        return None
+    return WindowInfo(
+        window_id=int(window_id),
+        owner_name=str(owner_name or window.get("kCGWindowOwnerName") or ""),
+        title=str(window.get("kCGWindowName") or "") or None,
+        bounds=Bounds(
+            int(bounds.get("X", 0)),
+            int(bounds.get("Y", 0)),
+            width,
+            height,
+        ),
+        pid=window.get("kCGWindowOwnerPID"),  # type: ignore[arg-type]
+    )
+
+
+def list_windows(*, on_screen_only: bool = True) -> tuple[list[WindowInfo], list[str]]:
     notes: list[str] = []
-    owner_name = active_app_name()
-    if not owner_name:
-        return None, ["active app name unavailable; cannot resolve active window."]
     try:
         from Quartz import (  # type: ignore
             CGWindowListCopyWindowInfo,
             kCGNullWindowID,
+            kCGWindowListOptionAll,
             kCGWindowListOptionOnScreenOnly,
         )
     except Exception as exc:
-        return None, [f"Quartz window APIs unavailable: {exc}"]
+        return [], [f"Quartz window APIs unavailable: {exc}"]
 
     try:
-        windows = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID)
+        option = kCGWindowListOptionOnScreenOnly if on_screen_only else kCGWindowListOptionAll
+        records = CGWindowListCopyWindowInfo(option, kCGNullWindowID)
     except Exception as exc:
-        return None, [f"CGWindowListCopyWindowInfo failed: {exc}"]
+        return [], [f"CGWindowListCopyWindowInfo failed: {exc}"]
 
-    for window in windows or []:
+    windows: list[WindowInfo] = []
+    for window in records or []:
         if window.get("kCGWindowLayer") != 0:
             continue
-        if window.get("kCGWindowOwnerName") != owner_name:
+        info = _window_from_cg_record(window)
+        if info:
+            windows.append(info)
+    return windows, notes
+
+
+def active_window_info() -> tuple[WindowInfo | None, list[str]]:
+    owner_name = active_app_name()
+    if not owner_name:
+        return None, ["active app name unavailable; cannot resolve active window."]
+    windows, notes = list_windows(on_screen_only=True)
+    if notes:
+        return None, notes
+
+    for window in windows:
+        if window.owner_name != owner_name:
             continue
-        bounds = window.get("kCGWindowBounds") or {}
-        width = int(bounds.get("Width", 0))
-        height = int(bounds.get("Height", 0))
-        if width <= 1 or height <= 1:
-            continue
-        return (
-            WindowInfo(
-                window_id=int(window.get("kCGWindowNumber")),
-                owner_name=owner_name,
-                title=window.get("kCGWindowName") or None,
-                bounds=Bounds(
-                    int(bounds.get("X", 0)),
-                    int(bounds.get("Y", 0)),
-                    width,
-                    height,
-                ),
-                pid=window.get("kCGWindowOwnerPID"),
-            ),
-            notes,
-        )
+        return (window, notes)
     return None, [f"no on-screen layer-0 window found for active app {owner_name!r}."]
 
 
-def capture_screen(*, keep_artifact: bool = False, mode: CaptureMode = "screen") -> CaptureResult:
+def window_info_by_id(window_id: int) -> tuple[WindowInfo | None, list[str]]:
+    windows, notes = list_windows(on_screen_only=False)
+    if notes:
+        return None, notes
+    for window in windows:
+        if window.window_id == window_id:
+            return window, []
+    return None, [f"window id {window_id} was not found."]
+
+
+def capture_screen(
+    *,
+    keep_artifact: bool = False,
+    mode: CaptureMode = "screen",
+    window_id: int | None = None,
+) -> CaptureResult:
     notes: list[str] = []
     screenshot_path: Path | None = None
     active_window: WindowInfo | None = None
     capture_args = ["screencapture", "-x"]
-    if mode == "active-window":
+    if window_id is not None:
+        mode = "window"
+        active_window, window_notes = window_info_by_id(window_id)
+        notes.extend(window_notes)
+        capture_args.extend(["-l", str(window_id)])
+    elif mode == "active-window":
         active_window, window_notes = active_window_info()
         notes.extend(window_notes)
         if active_window:

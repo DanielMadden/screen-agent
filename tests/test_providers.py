@@ -11,6 +11,7 @@ def test_openai_provider_is_opt_in_without_key(monkeypatch, tmp_path):
         trace_path=tmp_path / "trace.jsonl",
         paused_state_path=tmp_path / "paused.json",
         dom_state_path=tmp_path / "dom.json",
+        dom_registry_path=tmp_path / "tabs.json",
         ollama_host="http://127.0.0.1:11434",
         openai_model="computer-use-preview",
         openai_enabled=False,

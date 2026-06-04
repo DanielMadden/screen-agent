@@ -10,7 +10,7 @@ TargetSource = Literal["accessibility", "ocr", "vision", "dom", "manual"]
 ActionType = Literal["click", "type", "scroll", "wait", "none"]
 RiskLevel = Literal["safe", "confirm", "blocked"]
 BackendName = Literal["auto", "dom", "accessibility", "window-vision", "cursor"]
-CaptureMode = Literal["screen", "active-window"]
+CaptureMode = Literal["screen", "active-window", "window"]
 
 
 def now_iso() -> str:

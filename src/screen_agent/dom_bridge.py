@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 from screen_agent.inspectors import normalize_dom_candidates
 from screen_agent.models import TargetCandidate
@@ -17,23 +18,89 @@ class DomBridgeConfig:
     host: str = "127.0.0.1"
     port: int = 8765
     state_path: Path = Path(".screen-agent/dom/latest.json")
+    registry_path: Path = Path(".screen-agent/dom/tabs.json")
     command_path: Path = Path(".screen-agent/dom/command.json")
 
 
-def read_dom_candidates(state_path: Path) -> tuple[list[TargetCandidate], list[str]]:
+def _target_key(payload: dict[str, Any]) -> str:
+    return f"{payload.get('url') or ''}::{payload.get('title') or ''}"
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _matches_target(payload: dict[str, Any], target_url: str | None, target_title: str | None) -> bool:
+    url = str(payload.get("url") or "")
+    title = str(payload.get("title") or "")
+    return bool(
+        (target_url is None or target_url in url)
+        and (target_title is None or target_title.lower() in title.lower())
+    )
+
+
+def _legacy_queryless_request_matches(config: DomBridgeConfig, payload: dict[str, Any]) -> bool:
+    if not config.state_path.exists():
+        return False
+    try:
+        latest = _read_json(config.state_path)
+    except (OSError, json.JSONDecodeError):
+        return False
+    return _matches_target(latest, payload.get("target_url"), payload.get("target_title"))
+
+
+def read_dom_candidates(
+    state_path: Path,
+    *,
+    registry_path: Path | None = None,
+    target_url: str | None = None,
+    target_title: str | None = None,
+) -> tuple[list[TargetCandidate], list[str]]:
+    if target_url or target_title:
+        if registry_path is None or not registry_path.exists():
+            return [], [f"DOM bridge registry not found at {registry_path}; wait for extension reports."]
+        try:
+            registry = _read_json(registry_path)
+        except (OSError, json.JSONDecodeError) as exc:
+            return [], [f"DOM bridge registry unreadable: {exc}"]
+        matches = [
+            payload
+            for payload in registry.get("tabs", {}).values()
+            if isinstance(payload, dict) and _matches_target(payload, target_url, target_title)
+        ]
+        if not matches:
+            return [], [f"No DOM tab matched url={target_url!r} title={target_title!r}."]
+        matches.sort(key=lambda item: str(item.get("timestamp") or ""), reverse=True)
+        return normalize_dom_candidates(matches[0]), []
+
     if not state_path.exists():
         return [], [f"DOM bridge state not found at {state_path}; start the bridge and extension."]
     try:
-        payload = json.loads(state_path.read_text(encoding="utf-8"))
+        payload = _read_json(state_path)
     except (OSError, json.JSONDecodeError) as exc:
         return [], [f"DOM bridge state unreadable: {exc}"]
     return normalize_dom_candidates(payload), []
 
 
-def write_dom_command(command_path: Path, selector: str, action: str = "click") -> None:
+def write_dom_command(
+    command_path: Path,
+    selector: str,
+    action: str = "click",
+    *,
+    target_url: str | None = None,
+    target_title: str | None = None,
+) -> None:
     command_path.parent.mkdir(parents=True, exist_ok=True)
     command_path.write_text(
-        json.dumps({"action": action, "selector": selector}, sort_keys=True),
+        json.dumps(
+            {
+                "action": action,
+                "selector": selector,
+                "target_url": target_url,
+                "target_title": target_title,
+            },
+            sort_keys=True,
+        ),
         encoding="utf-8",
     )
 
@@ -71,10 +138,22 @@ def make_handler(config: DomBridgeConfig) -> type[BaseHTTPRequestHandler]:
                 return
             config.state_path.parent.mkdir(parents=True, exist_ok=True)
             config.state_path.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+            registry: dict[str, Any] = {"tabs": {}}
+            if config.registry_path.exists():
+                try:
+                    registry = _read_json(config.registry_path)
+                except (OSError, json.JSONDecodeError):
+                    registry = {"tabs": {}}
+            tabs = registry.setdefault("tabs", {})
+            if isinstance(tabs, dict):
+                tabs[_target_key(payload)] = payload
+            config.registry_path.parent.mkdir(parents=True, exist_ok=True)
+            config.registry_path.write_text(json.dumps(registry, sort_keys=True), encoding="utf-8")
             _json_response(self, 200, {"ok": True})
 
         def do_GET(self) -> None:
-            if self.path != "/command":
+            parsed = urlparse(self.path)
+            if parsed.path != "/command":
                 _json_response(self, 404, {"ok": False, "error": "not found"})
                 return
             if not config.command_path.exists():
@@ -82,6 +161,23 @@ def make_handler(config: DomBridgeConfig) -> type[BaseHTTPRequestHandler]:
                 return
             try:
                 payload = json.loads(config.command_path.read_text(encoding="utf-8"))
+                query = parse_qs(parsed.query)
+                requester = {
+                    "url": (query.get("url") or [""])[0],
+                    "title": (query.get("title") or [""])[0],
+                }
+                matches_requester = _matches_target(
+                    requester,
+                    payload.get("target_url"),
+                    payload.get("target_title"),
+                )
+                legacy_match = not requester["url"] and not requester["title"] and _legacy_queryless_request_matches(
+                    config,
+                    payload,
+                )
+                if not matches_requester and not legacy_match:
+                    _json_response(self, 200, {"action": "none"})
+                    return
                 config.command_path.unlink(missing_ok=True)
             except (OSError, json.JSONDecodeError) as exc:
                 _json_response(self, 500, {"ok": False, "error": str(exc)})
