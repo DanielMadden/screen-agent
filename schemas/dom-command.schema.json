@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://screen-agent.local/schemas/dom-command.schema.json",
+  "title": "screen-agent DOM command",
+  "type": "object",
+  "required": ["action", "command_id", "selector", "artifact_requested", "created_at"],
+  "properties": {
+    "action": { "const": "click" },
+    "command_id": { "type": "string", "minLength": 1 },
+    "created_at": { "type": "string" },
+    "artifact_requested": { "type": "boolean" },
+    "artifact_detail": { "enum": ["minimal", "debug"] },
+    "selector": { "type": "string", "minLength": 1 },
+    "target_url": { "type": ["string", "null"] },
+    "target_title": { "type": ["string", "null"] },
+    "target": { "type": ["object", "null"] }
+  },
+  "additionalProperties": false
+}

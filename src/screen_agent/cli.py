@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 from dataclasses import asdict
 
+from screen_agent.artifacts import clean_artifacts, export_artifacts, list_artifacts, read_artifact
+from screen_agent.benchmark import run_replay_benchmark
 from screen_agent.backends import execute_with_backend, normalize_backend, propose_auto
 from screen_agent.capture import capture_screen, cleanup_capture, list_windows
 from screen_agent.config import load_settings
@@ -13,6 +16,7 @@ from screen_agent.dom_bridge import DomBridgeConfig, serve_dom_bridge
 from screen_agent.logging import append_trace, proposal_trace, result_trace
 from screen_agent.observation import observe
 from screen_agent.providers import provider_statuses
+from screen_agent.replay import plan_dom_replay
 
 
 def print_json(payload: object) -> None:
@@ -31,6 +35,7 @@ def cmd_status(_: argparse.Namespace) -> int:
                 "screenshots_saved_by_default": False,
                 "cursor_lease_takeover_pixels": settings.lease_takeover_pixels,
                 "cursor_lease_takeover_seconds": settings.lease_takeover_seconds,
+                "dom_registry_max_age_seconds": settings.dom_registry_max_age_seconds,
             },
             "providers": [asdict(status) for status in provider_statuses(settings)],
         }
@@ -155,6 +160,10 @@ def cmd_click(args: argparse.Namespace) -> int:
     settings = load_settings()
     if args.provider:
         settings = settings.__class__(**{**settings.__dict__, "provider": args.provider})
+    if args.artifact_detail:
+        settings = settings.__class__(
+            **{**settings.__dict__, "dom_artifact_detail": args.artifact_detail}
+        )
     backend = normalize_backend(args.backend or settings.backend)
     observation, proposal = propose_auto(
         args.instruction,
@@ -175,6 +184,7 @@ def cmd_click(args: argparse.Namespace) -> int:
         lease=args.lease,
         target_url=args.target_url,
         target_title=args.target_title,
+        keep_artifact=args.keep_artifact,
     )
     append_trace(settings.trace_path, result_trace(result))
     print_json({"result": result.to_public_dict()})
@@ -182,9 +192,80 @@ def cmd_click(args: argparse.Namespace) -> int:
 
 
 def cmd_bridge(args: argparse.Namespace) -> int:
-    config = DomBridgeConfig(host=args.host, port=args.port)
+    settings = load_settings()
+    default_domains = DomBridgeConfig().sensitive_domains
+    configured_domains = settings.dom_sensitive_domains
+    cli_domains = tuple(args.sensitive_domain or [])
+    config = DomBridgeConfig(
+        host=args.host,
+        port=args.port,
+        state_path=settings.dom_state_path,
+        registry_path=settings.dom_registry_path,
+        command_path=settings.dom_state_path.parent / "command.json",
+        artifact_dir=settings.dom_state_path.parent.parent / "artifacts" / "dom-clicks",
+        sensitive_domains=tuple(dict.fromkeys([*default_domains, *configured_domains, *cli_domains])),
+    )
     serve_dom_bridge(config)
     return 0
+
+
+def cmd_artifacts_list(args: argparse.Namespace) -> int:
+    settings = load_settings()
+    artifact_dir = settings.dom_state_path.parent.parent / "artifacts" / "dom-clicks"
+    print_json({"artifacts": list_artifacts(artifact_dir, limit=args.limit)})
+    return 0
+
+
+def cmd_artifacts_show(args: argparse.Namespace) -> int:
+    print_json(read_artifact(Path(args.path)))
+    return 0
+
+
+def cmd_artifacts_replay(args: argparse.Namespace) -> int:
+    settings = load_settings()
+    print_json(
+        plan_dom_replay(
+            Path(args.path),
+            settings.dom_state_path,
+            registry_path=settings.dom_registry_path,
+            target_url=args.target_url,
+            target_title=args.target_title,
+        )
+    )
+    return 0
+
+
+def cmd_artifacts_clean(args: argparse.Namespace) -> int:
+    settings = load_settings()
+    artifact_dir = settings.dom_state_path.parent.parent / "artifacts" / "dom-clicks"
+    print_json(
+        clean_artifacts(
+            artifact_dir,
+            older_than_days=args.older_than_days,
+            approved=args.approve,
+        )
+    )
+    return 0 if args.approve else 3
+
+
+def cmd_artifacts_benchmark(args: argparse.Namespace) -> int:
+    result = run_replay_benchmark(Path(args.path))
+    print_json(result)
+    return 0 if result["failed"] == 0 else 4
+
+
+def cmd_artifacts_export(args: argparse.Namespace) -> int:
+    settings = load_settings()
+    artifact_dir = settings.dom_state_path.parent.parent / "artifacts" / "dom-clicks"
+    print_json(
+        export_artifacts(
+            artifact_dir,
+            Path(args.destination),
+            approved=args.approve,
+            limit=args.limit,
+        )
+    )
+    return 0 if args.approve else 3
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -233,6 +314,7 @@ def build_parser() -> argparse.ArgumentParser:
     click.add_argument("--approve", action="store_true", help="Required to execute the click.")
     click.add_argument("--lease", action="store_true", help="Show a modal cursor-control lease for cursor fallback.")
     click.add_argument("--keep-artifact", action="store_true", help="Keep screenshot artifact on disk.")
+    click.add_argument("--artifact-detail", choices=["minimal", "debug"], help="DOM artifact detail level.")
     click.add_argument("--no-ocr", action="store_true", help="Skip OCR inspection.")
     click.add_argument("--backend", choices=["auto", "dom", "accessibility", "window-vision", "cursor"])
     click.add_argument("--provider", choices=["local", "ollama-vision", "openai"])
@@ -246,7 +328,54 @@ def build_parser() -> argparse.ArgumentParser:
     bridge_serve = bridge_subcommands.add_parser("serve-dom", help="Serve the Chrome extension DOM bridge.")
     bridge_serve.add_argument("--host", default="127.0.0.1")
     bridge_serve.add_argument("--port", type=int, default=8765)
+    bridge_serve.add_argument(
+        "--sensitive-domain",
+        action="append",
+        help="Suppress detailed DOM artifacts for this domain. Can be supplied more than once.",
+    )
     bridge_serve.set_defaults(func=cmd_bridge)
+
+    artifacts = subcommands.add_parser("artifacts", help="Inspect saved artifacts.")
+    artifacts_subcommands = artifacts.add_subparsers(dest="artifacts_command", required=True)
+    artifacts_list = artifacts_subcommands.add_parser("list", help="List saved artifacts.")
+    artifacts_list.add_argument("--limit", type=int, default=20)
+    artifacts_list.set_defaults(func=cmd_artifacts_list)
+    artifacts_show = artifacts_subcommands.add_parser("show", help="Show one saved artifact.")
+    artifacts_show.add_argument("path")
+    artifacts_show.set_defaults(func=cmd_artifacts_show)
+    artifacts_replay = artifacts_subcommands.add_parser(
+        "replay",
+        help="Plan a dry-run DOM replay from an artifact.",
+    )
+    artifacts_replay.add_argument("path")
+    artifacts_replay.add_argument("--target-url", help="Target a DOM tab/report whose URL contains this value.")
+    artifacts_replay.add_argument("--target-title", help="Target a DOM tab/report whose title contains this value.")
+    artifacts_replay.set_defaults(func=cmd_artifacts_replay)
+    artifacts_clean = artifacts_subcommands.add_parser(
+        "clean",
+        help="Delete old artifacts only when --approve is supplied.",
+    )
+    artifacts_clean.add_argument("--older-than-days", type=float, default=30)
+    artifacts_clean.add_argument("--approve", action="store_true", help="Required to delete artifacts.")
+    artifacts_clean.set_defaults(func=cmd_artifacts_clean)
+    artifacts_benchmark = artifacts_subcommands.add_parser(
+        "benchmark",
+        help="Run fixture-driven replay locator benchmark scenarios.",
+    )
+    artifacts_benchmark.add_argument(
+        "path",
+        nargs="?",
+        default="fixtures/replay-benchmark.json",
+    )
+    artifacts_benchmark.set_defaults(func=cmd_artifacts_benchmark)
+    artifacts_export = artifacts_subcommands.add_parser(
+        "export",
+        help="Export artifacts only when --approve is supplied.",
+    )
+    artifacts_export.add_argument("destination")
+    artifacts_export.add_argument("--limit", type=int)
+    artifacts_export.add_argument("--approve", action="store_true", help="Required to export artifacts.")
+    artifacts_export.set_defaults(func=cmd_artifacts_export)
 
     return parser
 

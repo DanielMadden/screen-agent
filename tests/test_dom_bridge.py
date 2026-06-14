@@ -1,6 +1,20 @@
 import json
+import threading
+import urllib.request
+from datetime import UTC, datetime
+from http.server import ThreadingHTTPServer
 
-from screen_agent.dom_bridge import read_dom_candidates, write_dom_command
+from screen_agent.dom_bridge import (
+    DomBridgeConfig,
+    dom_command_status,
+    make_handler,
+    pending_path_for,
+    read_dom_candidates,
+    record_dom_command_result,
+    result_path_for,
+    wait_dom_command_result,
+    write_dom_command,
+)
 
 
 def test_read_dom_candidates_from_state_file(tmp_path):
@@ -32,14 +46,299 @@ def test_read_dom_candidates_from_state_file(tmp_path):
 def test_write_dom_command(tmp_path):
     command = tmp_path / "command.json"
 
-    write_dom_command(command, "#test-button", target_url="fixture", target_title="Safe")
+    command_id = write_dom_command(command, "#test-button", target_url="fixture", target_title="Safe")
 
-    assert json.loads(command.read_text(encoding="utf-8")) == {
+    payload = json.loads(command.read_text(encoding="utf-8"))
+    assert payload["action"] == "click"
+    assert payload["artifact_requested"] is False
+    assert payload["command_id"] == command_id
+    assert payload["selector"] == "#test-button"
+    assert payload["target_title"] == "Safe"
+    assert payload["target_url"] == "fixture"
+    pending = json.loads(pending_path_for(command).read_text(encoding="utf-8"))
+    assert command_id in pending["commands"]
+
+
+def test_write_dom_command_can_request_artifact(tmp_path):
+    command = tmp_path / "command.json"
+
+    command_id = write_dom_command(
+        command,
+        "#test-button",
+        target_url="fixture",
+        target_title="Safe",
+        keep_artifact=True,
+        artifact_detail="debug",
+        target={"label": "Test Button", "role": "button"},
+    )
+
+    payload = json.loads(command.read_text(encoding="utf-8"))
+    assert command_id
+    assert payload["action"] == "click"
+    assert payload["artifact_requested"] is True
+    assert payload["artifact_detail"] == "debug"
+    assert payload["command_id"] == command_id
+    assert payload["target"] == {"label": "Test Button", "role": "button"}
+
+
+def test_record_dom_command_result_writes_sanitized_artifact(tmp_path):
+    command = tmp_path / "dom" / "command.json"
+    config = DomBridgeConfig(
+        command_path=command,
+        artifact_dir=tmp_path / "artifacts",
+    )
+    command_id = write_dom_command(
+        command,
+        "#test-button",
+        target_url="https://example.test/fixture?token=secret",
+        target_title="Safe Fixture",
+        keep_artifact=True,
+        target={"label": "Test Button"},
+    )
+
+    artifact_path = record_dom_command_result(
+        config,
+        {
+            "action": "click",
+            "artifact_requested": True,
+            "command_id": command_id,
+            "selector": "#test-button",
+            "target_url": "https://example.test/fixture?token=secret",
+            "target_title": "Safe Fixture",
+            "target": {"label": "Test Button"},
+            "clicked": True,
+            "element": {
+                "label": "Test Button",
+                "selector": "#test-button",
+                "tag": "button",
+                "role": "button",
+                "bounds": {"x": 1, "y": 2, "width": 3, "height": 4},
+            },
+        },
+    )
+
+    assert artifact_path is not None
+    payload = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert payload["schema_version"] == 1
+    assert payload["artifact_type"] == "dom-click-result"
+    assert payload["backend"] == "dom"
+    assert payload["command_id"] == command_id
+    assert payload["target_url"] == "https://example.test/fixture"
+    assert payload["clicked"] is True
+    assert payload["element"]["selector"] == "#test-button"
+    result = wait_dom_command_result(command, command_id, 0.1)
+    assert result is not None
+    assert result["result_status"] == "clicked"
+    pending = json.loads(pending_path_for(command).read_text(encoding="utf-8"))
+    assert command_id not in pending["commands"]
+    assert command_id in pending["completed"]
+
+
+def test_record_dom_command_result_rejects_unknown_command(tmp_path):
+    config = DomBridgeConfig(command_path=tmp_path / "dom" / "command.json")
+
+    try:
+        record_dom_command_result(
+            config,
+            {
+                "action": "click",
+                "command_id": "not-pending",
+                "selector": "#test-button",
+                "clicked": True,
+            },
+        )
+    except ValueError as exc:
+        assert "pending" in str(exc)
+    else:
+        raise AssertionError("expected unknown command_id to be rejected")
+
+
+def test_record_dom_command_result_writes_status_without_artifact(tmp_path):
+    command = tmp_path / "dom" / "command.json"
+    config = DomBridgeConfig(command_path=command)
+    command_id = write_dom_command(command, "#test-button")
+
+    artifact_path = record_dom_command_result(
+        config,
+        {
+            "action": "click",
+            "artifact_requested": False,
+            "command_id": command_id,
+            "selector": "#test-button",
+            "clicked": True,
+            "element": {"selector": "#test-button"},
+        },
+    )
+
+    assert artifact_path is None
+    result = json.loads(result_path_for(command, command_id).read_text(encoding="utf-8"))
+    assert result["clicked"] is True
+    assert result["artifact_path"] is None
+
+
+def test_record_dom_command_result_caps_and_redacts_strings(tmp_path):
+    command = tmp_path / "dom" / "command.json"
+    config = DomBridgeConfig(command_path=command, artifact_dir=tmp_path / "artifacts")
+    command_id = write_dom_command(
+        command,
+        "#test-button",
+        target_url="https://example.test/path?api_key=secret",
+        keep_artifact=True,
+    )
+
+    artifact_path = record_dom_command_result(
+        config,
+        {
+            "action": "click",
+            "command_id": command_id,
+            "selector": "#test-button",
+            "target_url": "https://example.test/path?api_key=secret",
+            "target_title": "Token token=secret " + ("x" * 400),
+            "clicked": True,
+            "element": {"label": "Password password=secret " + ("x" * 400)},
+        },
+    )
+
+    payload = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert payload["target_url"] == "https://example.test/path"
+    assert "secret" not in payload["target_title"]
+    assert len(payload["target_title"]) <= 240
+    assert "secret" not in payload["element"]["label"]
+    assert len(payload["element"]["label"]) <= 240
+
+
+def test_record_dom_command_result_suppresses_sensitive_domain_artifact(tmp_path):
+    command = tmp_path / "dom" / "command.json"
+    config = DomBridgeConfig(
+        command_path=command,
+        artifact_dir=tmp_path / "artifacts",
+        sensitive_domains=("secret.test",),
+    )
+    command_id = write_dom_command(
+        command,
+        "#login",
+        target_url="https://secret.test/login",
+        keep_artifact=True,
+    )
+
+    artifact_path = record_dom_command_result(
+        config,
+        {
+            "action": "click",
+            "command_id": command_id,
+            "selector": "#login",
+            "target_url": "https://secret.test/login",
+            "target_title": "Sensitive Account",
+            "clicked": True,
+            "element": {"label": "Sensitive Button"},
+        },
+    )
+
+    assert artifact_path is None
+    result = json.loads(result_path_for(command, command_id).read_text(encoding="utf-8"))
+    assert result["clicked"] is True
+    assert result["artifact_suppressed"] is True
+    assert result["target_title"] == "[REDACTED]"
+    assert result["element"] is None
+
+
+def test_record_dom_command_result_rejects_duplicate_result(tmp_path):
+    command = tmp_path / "dom" / "command.json"
+    config = DomBridgeConfig(command_path=command)
+    command_id = write_dom_command(command, "#test-button")
+    payload = {
         "action": "click",
+        "command_id": command_id,
         "selector": "#test-button",
-        "target_title": "Safe",
-        "target_url": "fixture",
+        "clicked": True,
     }
+    record_dom_command_result(config, payload)
+
+    try:
+        record_dom_command_result(config, payload)
+    except ValueError as exc:
+        assert "pending" in str(exc)
+    else:
+        raise AssertionError("expected duplicate command result to be rejected")
+
+
+def test_dom_command_status_reads_completed_command(tmp_path):
+    command = tmp_path / "dom" / "command.json"
+    config = DomBridgeConfig(command_path=command)
+    command_id = write_dom_command(command, "#test-button")
+    record_dom_command_result(
+        config,
+        {
+            "action": "click",
+            "command_id": command_id,
+            "selector": "#test-button",
+            "clicked": True,
+        },
+    )
+
+    status = dom_command_status(command, command_id)
+
+    assert status["found"] is True
+    assert status["status"] == "clicked"
+
+
+def test_dom_bridge_http_command_flow(tmp_path):
+    command = tmp_path / "dom" / "command.json"
+    config = DomBridgeConfig(
+        command_path=command,
+        state_path=tmp_path / "dom" / "latest.json",
+        registry_path=tmp_path / "dom" / "tabs.json",
+        artifact_dir=tmp_path / "artifacts",
+    )
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(config))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.server_port}"
+    try:
+        command_id = write_dom_command(
+            command,
+            "#test-button",
+            target_url="fixture",
+            target_title="Safe",
+            keep_artifact=True,
+            target={"label": "Test Button"},
+        )
+        with urllib.request.urlopen(
+            f"{base_url}/command?url=https://example.test/fixture&title=Safe%20Fixture",
+            timeout=2,
+        ) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        assert payload["command_id"] == command_id
+
+        request = urllib.request.Request(
+            f"{base_url}/command-result",
+            data=json.dumps(
+                {
+                    "action": "click",
+                    "artifact_requested": True,
+                    "command_id": command_id,
+                    "selector": "#test-button",
+                    "target_url": "https://example.test/fixture",
+                    "target_title": "Safe Fixture",
+                    "clicked": True,
+                    "element": {"selector": "#test-button", "label": "Test Button"},
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=2) as response:
+            result = json.loads(response.read().decode("utf-8"))
+        assert result["ok"] is True
+        assert result["artifact_path"]
+
+        with urllib.request.urlopen(f"{base_url}/command-status?id={command_id}", timeout=2) as response:
+            status = json.loads(response.read().decode("utf-8"))
+        assert status["found"] is True
+        assert status["status"] == "clicked"
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_read_dom_candidates_from_registry_target(tmp_path):
@@ -88,3 +387,52 @@ def test_read_dom_candidates_from_registry_target(tmp_path):
 
     assert notes == []
     assert candidates[0].label == "Target Button"
+
+
+def test_read_dom_candidates_can_filter_stale_registry_entries(tmp_path):
+    latest = tmp_path / "latest.json"
+    registry = tmp_path / "tabs.json"
+    registry.write_text(
+        json.dumps(
+            {
+                "tabs": {
+                    "old": {
+                        "title": "Safe Fixture",
+                        "url": "https://example.test/fixture",
+                        "timestamp": "2020-01-01T00:00:00Z",
+                        "candidates": [
+                            {
+                                "label": "Old Button",
+                                "selector": "#old",
+                                "bounds": {"x": 1, "y": 2, "width": 3, "height": 4},
+                            }
+                        ],
+                    },
+                    "fresh": {
+                        "title": "Safe Fixture",
+                        "url": "https://example.test/fixture",
+                        "timestamp": datetime.now(UTC).isoformat(),
+                        "candidates": [
+                            {
+                                "label": "Fresh Button",
+                                "selector": "#fresh",
+                                "bounds": {"x": 5, "y": 6, "width": 7, "height": 8},
+                            }
+                        ],
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    candidates, notes = read_dom_candidates(
+        latest,
+        registry_path=registry,
+        target_url="fixture",
+        target_title="Safe",
+        max_age_seconds=30,
+    )
+
+    assert notes == []
+    assert candidates[0].label == "Fresh Button"

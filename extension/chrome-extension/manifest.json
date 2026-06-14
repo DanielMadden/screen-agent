@@ -3,7 +3,10 @@
   "name": "screen-agent Bridge",
   "version": "0.1.0",
   "description": "Explicit local bridge for screen-agent DOM inspection and approved DOM actions.",
-  "host_permissions": ["http://127.0.0.1:8765/*"],
+  "background": {
+    "service_worker": "service_worker.js"
+  },
+  "host_permissions": ["<all_urls>", "http://127.0.0.1:8765/*"],
   "content_scripts": [
     {
       "matches": ["<all_urls>"],

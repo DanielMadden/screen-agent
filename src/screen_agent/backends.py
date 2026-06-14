@@ -5,12 +5,13 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 import json
+from dataclasses import asdict
 from typing import Protocol
 
 from screen_agent.actions import execute_click
 from screen_agent.config import Settings
 from screen_agent.capture import capture_screen, cleanup_capture
-from screen_agent.dom_bridge import read_dom_candidates, write_dom_command
+from screen_agent.dom_bridge import read_dom_candidates, wait_dom_command_result, write_dom_command
 from screen_agent.lease import (
     create_lease,
     notify_control_returned,
@@ -78,6 +79,7 @@ def propose_for_backend(
             registry_path=settings.dom_registry_path,
             target_url=target_url,
             target_title=target_title,
+            max_age_seconds=settings.dom_registry_max_age_seconds,
         )
         observation = observation_from_candidates(candidates, notes, "dom")
         proposal = propose_click(instruction, observation, provider="dom")
@@ -178,23 +180,83 @@ def execute_dom(
     *,
     target_url: str | None = None,
     target_title: str | None = None,
+    keep_artifact: bool = False,
 ) -> ActionResult:
     selector = proposal.target.metadata.get("selector") if proposal.target else None
     if not selector:
-        return ActionResult(False, proposal, observation.summary(), None, "DOM target has no selector.")
+        return ActionResult(
+            False,
+            proposal,
+            observation.summary(),
+            None,
+            "DOM target has no selector.",
+        )
     metadata = proposal.target.metadata if proposal.target else {}
-    write_dom_command(
-        settings.dom_state_path.parent / "command.json",
+    target = None
+    if proposal.target:
+        target = {
+            "label": proposal.target.label,
+            "source": proposal.target.source,
+            "role": proposal.target.role,
+            "bounds": asdict(proposal.target.bounds),
+            "confidence": proposal.target.confidence,
+            "metadata": {
+                "selector": metadata.get("selector"),
+                "tab_url": metadata.get("tab_url"),
+                "tab_title": metadata.get("tab_title"),
+            },
+        }
+    command_path = settings.dom_state_path.parent / "command.json"
+    command_id = write_dom_command(
+        command_path,
         selector,
         target_url=target_url or metadata.get("tab_url"),
         target_title=target_title or metadata.get("tab_title"),
+        keep_artifact=keep_artifact,
+        artifact_detail=settings.dom_artifact_detail,
+        target=target,
     )
+    result = wait_dom_command_result(
+        command_path,
+        command_id,
+        settings.dom_result_timeout_seconds,
+    )
+    after: dict[str, object] = {
+        "backend": "dom",
+        "command_id": command_id,
+    }
+    if result:
+        after.update(
+            {
+                "queued": False,
+                "result_status": result.get("result_status"),
+                "clicked": result.get("clicked"),
+                "artifact_path": result.get("artifact_path"),
+            }
+        )
+        return ActionResult(
+            bool(result.get("clicked")),
+            proposal,
+            observation.summary(),
+            after,
+            None if result.get("clicked") else str(result.get("error") or "DOM click was not executed."),
+        )
+    after.update(
+        {
+            "queued": True,
+            "result_status": "timeout",
+        }
+    )
+    if keep_artifact:
+        after["artifact_note"] = (
+            "Chrome extension did not confirm the DOM click before the timeout."
+        )
     return ActionResult(
-        True,
+        False,
         proposal,
         observation.summary(),
-        {"queued": True, "backend": "dom"},
-        None,
+        after,
+        "Timed out waiting for Chrome extension DOM click confirmation.",
     )
 
 
@@ -237,6 +299,7 @@ def execute_with_backend(
     lease: bool,
     target_url: str | None = None,
     target_title: str | None = None,
+    keep_artifact: bool = False,
 ) -> ActionResult:
     if proposal.backend == "dom":
         if not approved:
@@ -247,6 +310,7 @@ def execute_with_backend(
             settings,
             target_url=target_url,
             target_title=target_title,
+            keep_artifact=keep_artifact,
         )
     if proposal.backend == "accessibility":
         if not approved:

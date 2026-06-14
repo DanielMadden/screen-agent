@@ -3,14 +3,24 @@
 from __future__ import annotations
 
 import json
+import re
+import time
+import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlparse, urlunparse
 
 from screen_agent.inspectors import normalize_dom_candidates
-from screen_agent.models import TargetCandidate
+from screen_agent.models import TargetCandidate, now_iso
+
+ARTIFACT_SCHEMA_VERSION = 1
+MAX_STRING_LENGTH = 240
+MAX_LIST_ITEMS = 20
+MAX_DICT_ITEMS = 40
+MAX_POST_BYTES = 128 * 1024
 
 
 @dataclass(frozen=True)
@@ -20,6 +30,34 @@ class DomBridgeConfig:
     state_path: Path = Path(".screen-agent/dom/latest.json")
     registry_path: Path = Path(".screen-agent/dom/tabs.json")
     command_path: Path = Path(".screen-agent/dom/command.json")
+    artifact_dir: Path = Path(".screen-agent/artifacts/dom-clicks")
+    sensitive_domains: tuple[str, ...] = (
+        "1password.com",
+        "account.apple.com",
+        "accounts.google.com",
+        "auth0.com",
+        "bankofamerica.com",
+        "bitwarden.com",
+        "chase.com",
+        "dashlane.com",
+        "duo.com",
+        "id.me",
+        "lastpass.com",
+        "login.microsoftonline.com",
+        "okta.com",
+        "paypal.com",
+        "stripe.com",
+        "wellsfargo.com",
+    )
+
+
+def pending_path_for(command_path: Path) -> Path:
+    return command_path.parent / "pending.json"
+
+
+def result_path_for(command_path: Path, command_id: str) -> Path:
+    safe_id = re.sub(r"[^0-9A-Za-z_-]+", "", command_id)[:48]
+    return command_path.parent / "results" / f"{safe_id}.json"
 
 
 def _target_key(payload: dict[str, Any]) -> str:
@@ -30,6 +68,30 @@ def _read_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _timestamp_age_seconds(value: Any) -> float | None:
+    if not value:
+        return None
+    try:
+        timestamp = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (datetime.now(UTC) - timestamp.astimezone(UTC)).total_seconds()
+
+
+def _is_fresh(payload: dict[str, Any], max_age_seconds: float | None) -> bool:
+    if max_age_seconds is None:
+        return True
+    age = _timestamp_age_seconds(payload.get("timestamp"))
+    return age is not None and age <= max_age_seconds
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(f"{path.suffix}.tmp")
+    temporary.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    temporary.replace(path)
+
+
 def _matches_target(payload: dict[str, Any], target_url: str | None, target_title: str | None) -> bool:
     url = str(payload.get("url") or "")
     title = str(payload.get("title") or "")
@@ -37,6 +99,108 @@ def _matches_target(payload: dict[str, Any], target_url: str | None, target_titl
         (target_url is None or target_url in url)
         and (target_title is None or target_title.lower() in title.lower())
     )
+
+
+def _redact_url(value: Any, *, detail: str) -> str | None:
+    if not value:
+        return None
+    parsed = urlparse(str(value))
+    if not parsed.scheme or not parsed.netloc:
+        return _clean_string(value)
+    query = parsed.query if detail == "debug" else ""
+    fragment = parsed.fragment if detail == "debug" else ""
+    return urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", query, fragment))
+
+
+def _is_sensitive_url(value: Any, sensitive_domains: tuple[str, ...]) -> bool:
+    if not value:
+        return False
+    host = urlparse(str(value)).netloc.lower()
+    return any(host == domain or host.endswith(f".{domain}") for domain in sensitive_domains)
+
+
+def _clean_string(value: Any, limit: int = MAX_STRING_LENGTH) -> str | None:
+    if value is None:
+        return None
+    text = re.sub(r"\s+", " ", str(value)).strip()
+    if not text:
+        return None
+    secret_patterns = [
+        r"(?i)(api[_-]?key|token|secret|password|passcode)=([^&\s]+)",
+        r"(?i)(bearer\s+)[A-Za-z0-9._-]+",
+    ]
+    for pattern in secret_patterns:
+        text = re.sub(pattern, r"\1[REDACTED]", text)
+    return text[:limit]
+
+
+def _clean_bounds(value: Any) -> dict[str, int] | None:
+    if not isinstance(value, dict):
+        return None
+    cleaned: dict[str, int] = {}
+    for key in ("x", "y", "width", "height"):
+        try:
+            cleaned[key] = int(round(float(value.get(key, 0))))
+        except (TypeError, ValueError):
+            cleaned[key] = 0
+    return cleaned
+
+
+def _clean_list(values: Any) -> list[Any]:
+    if not isinstance(values, list):
+        return []
+    return [_clean_value(item) for item in values[:MAX_LIST_ITEMS]]
+
+
+def _clean_dict(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    cleaned: dict[str, Any] = {}
+    for key, item in list(value.items())[:MAX_DICT_ITEMS]:
+        clean_key = _clean_string(key, 80)
+        if clean_key:
+            cleaned[clean_key] = _clean_value(item)
+    return cleaned
+
+
+def _clean_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return _clean_dict(value)
+    if isinstance(value, list):
+        return _clean_list(value)
+    if isinstance(value, (int, float, bool)) or value is None:
+        return value
+    return _clean_string(value)
+
+
+def _clean_element(element: Any, *, detail: str) -> dict[str, Any] | None:
+    if not isinstance(element, dict):
+        return None
+    allowed = {
+        "label",
+        "selector",
+        "tag",
+        "role",
+        "id",
+        "classes",
+        "ariaLabel",
+        "title",
+        "testId",
+        "bounds",
+        "visible",
+        "enabled",
+        "inViewport",
+        "inputType",
+        "locatorCandidates",
+        "viewport",
+        "scroll",
+    }
+    if detail == "debug":
+        allowed.update({"ancestry"})
+    cleaned = {key: _clean_value(element.get(key)) for key in allowed if key in element}
+    if "bounds" in cleaned:
+        cleaned["bounds"] = _clean_bounds(element.get("bounds"))
+    return cleaned
 
 
 def _legacy_queryless_request_matches(config: DomBridgeConfig, payload: dict[str, Any]) -> bool:
@@ -55,6 +219,7 @@ def read_dom_candidates(
     registry_path: Path | None = None,
     target_url: str | None = None,
     target_title: str | None = None,
+    max_age_seconds: float | None = None,
 ) -> tuple[list[TargetCandidate], list[str]]:
     if target_url or target_title:
         if registry_path is None or not registry_path.exists():
@@ -66,10 +231,19 @@ def read_dom_candidates(
         matches = [
             payload
             for payload in registry.get("tabs", {}).values()
-            if isinstance(payload, dict) and _matches_target(payload, target_url, target_title)
+            if isinstance(payload, dict)
+            and _matches_target(payload, target_url, target_title)
+            and _is_fresh(payload, max_age_seconds)
         ]
         if not matches:
-            return [], [f"No DOM tab matched url={target_url!r} title={target_title!r}."]
+            return [], [
+                (
+                    f"No fresh DOM tab matched url={target_url!r} title={target_title!r} "
+                    f"within {max_age_seconds:g}s."
+                )
+                if max_age_seconds is not None
+                else f"No DOM tab matched url={target_url!r} title={target_title!r}."
+            ]
         matches.sort(key=lambda item: str(item.get("timestamp") or ""), reverse=True)
         return normalize_dom_candidates(matches[0]), []
 
@@ -89,20 +263,149 @@ def write_dom_command(
     *,
     target_url: str | None = None,
     target_title: str | None = None,
-) -> None:
+    keep_artifact: bool = False,
+    artifact_detail: str = "minimal",
+    target: dict[str, Any] | None = None,
+) -> str:
     command_path.parent.mkdir(parents=True, exist_ok=True)
-    command_path.write_text(
-        json.dumps(
-            {
-                "action": action,
-                "selector": selector,
-                "target_url": target_url,
-                "target_title": target_title,
-            },
-            sort_keys=True,
-        ),
-        encoding="utf-8",
+    command_id = uuid.uuid4().hex
+    payload: dict[str, Any] = {
+        "action": action,
+        "artifact_requested": keep_artifact,
+        "artifact_detail": artifact_detail if artifact_detail == "debug" else "minimal",
+        "command_id": command_id,
+        "created_at": now_iso(),
+        "selector": selector,
+        "target": _clean_dict(target) if keep_artifact and target else None,
+        "target_url": target_url,
+        "target_title": target_title,
+    }
+    pending_path = pending_path_for(command_path)
+    pending: dict[str, Any] = {"commands": {}}
+    if pending_path.exists():
+        try:
+            pending = _read_json(pending_path)
+        except (OSError, json.JSONDecodeError):
+            pending = {"commands": {}}
+    commands = pending.setdefault("commands", {})
+    if isinstance(commands, dict):
+        commands[command_id] = {
+            **payload,
+            "status": "queued",
+            "result_path": str(result_path_for(command_path, command_id)),
+        }
+    _write_json_atomic(pending_path, pending)
+    _write_json_atomic(command_path, payload)
+    return command_id
+
+
+def _safe_artifact_name(command_id: str | None) -> str:
+    timestamp = re.sub(r"[^0-9A-Za-z]+", "-", now_iso()).strip("-")
+    safe_id = re.sub(r"[^0-9A-Za-z_-]+", "", command_id or "unknown")[:48] or "unknown"
+    return f"dom-click-{timestamp}-{safe_id}.json"
+
+
+def record_dom_command_result(config: DomBridgeConfig, payload: dict[str, Any]) -> Path | None:
+    command_id = payload.get("command_id")
+    if not isinstance(command_id, str) or not command_id:
+        raise ValueError("command result is missing command_id")
+    pending_path = pending_path_for(config.command_path)
+    if not pending_path.exists():
+        raise ValueError("no pending DOM command registry exists")
+    pending = _read_json(pending_path)
+    commands = pending.get("commands")
+    if not isinstance(commands, dict) or command_id not in commands:
+        raise ValueError("command_id is not pending")
+    command = commands[command_id]
+    if not isinstance(command, dict):
+        raise ValueError("pending command is malformed")
+    if payload.get("selector") != command.get("selector"):
+        raise ValueError("command result selector does not match pending command")
+    if payload.get("action") != command.get("action"):
+        raise ValueError("command result action does not match pending command")
+
+    detail = str(command.get("artifact_detail") or "minimal")
+    if detail != "debug":
+        detail = "minimal"
+    result_status = "clicked" if payload.get("clicked") else "missing-selector"
+    sensitive_url = _is_sensitive_url(
+        command.get("target_url") or payload.get("target_url"),
+        config.sensitive_domains,
     )
+    result = {
+        "schema_version": ARTIFACT_SCHEMA_VERSION,
+        "artifact_type": "dom-click-result",
+        "timestamp": now_iso(),
+        "backend": "dom",
+        "command_id": command_id,
+        "artifact_detail": detail,
+        "action": payload.get("action"),
+        "selector": _clean_string(payload.get("selector")),
+        "target_url": _redact_url(payload.get("target_url"), detail=detail),
+        "target_title": "[REDACTED]" if sensitive_url else _clean_string(payload.get("target_title")),
+        "target": None if sensitive_url else _clean_dict(payload.get("target")),
+        "clicked": bool(payload.get("clicked")),
+        "element": None if sensitive_url else _clean_element(payload.get("element"), detail=detail),
+        "error": _clean_string(payload.get("error")),
+        "result_status": result_status,
+        "reported_at": _clean_string(payload.get("reported_at")),
+        "created_at": command.get("created_at"),
+        "artifact_suppressed": sensitive_url,
+    }
+    artifact_path = None
+    if command.get("artifact_requested") and not sensitive_url:
+        config.artifact_dir.mkdir(parents=True, exist_ok=True)
+        artifact_path = config.artifact_dir / _safe_artifact_name(command_id)
+        result["artifact_path"] = str(artifact_path)
+        _write_json_atomic(artifact_path, result)
+
+    result_path = result_path_for(config.command_path, command_id)
+    result["artifact_path"] = str(artifact_path) if artifact_path else None
+    _write_json_atomic(result_path, result)
+    command["status"] = result_status
+    command["completed_at"] = result["timestamp"]
+    command["result_path"] = str(result_path)
+    commands.pop(command_id, None)
+    completed = pending.setdefault("completed", {})
+    if isinstance(completed, dict):
+        completed[command_id] = command
+    _write_json_atomic(pending_path, pending)
+    return artifact_path
+
+
+def wait_dom_command_result(command_path: Path, command_id: str, timeout_seconds: float) -> dict[str, Any] | None:
+    deadline = time.monotonic() + timeout_seconds
+    result_path = result_path_for(command_path, command_id)
+    while time.monotonic() < deadline:
+        if result_path.exists():
+            try:
+                return _read_json(result_path)
+            except (OSError, json.JSONDecodeError):
+                return None
+        time.sleep(0.05)
+    return None
+
+
+def dom_command_status(command_path: Path, command_id: str) -> dict[str, Any]:
+    pending_path = pending_path_for(command_path)
+    if pending_path.exists():
+        try:
+            pending = _read_json(pending_path)
+        except (OSError, json.JSONDecodeError):
+            pending = {}
+        commands = pending.get("commands")
+        if isinstance(commands, dict) and command_id in commands:
+            return {"found": True, **commands[command_id]}
+        completed = pending.get("completed")
+        if isinstance(completed, dict) and command_id in completed:
+            return {"found": True, **completed[command_id]}
+    result_path = result_path_for(command_path, command_id)
+    if result_path.exists():
+        try:
+            return {"found": True, **_read_json(result_path)}
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {"found": False, "command_id": command_id}
 
 
 def _json_response(handler: BaseHTTPRequestHandler, status: int, payload: dict[str, Any]) -> None:
@@ -126,15 +429,33 @@ def make_handler(config: DomBridgeConfig) -> type[BaseHTTPRequestHandler]:
             _json_response(self, 204, {})
 
         def do_POST(self) -> None:
-            if self.path != "/report":
+            if self.path not in {"/report", "/command-result"}:
                 _json_response(self, 404, {"ok": False, "error": "not found"})
                 return
             length = int(self.headers.get("Content-Length", "0"))
+            if length > MAX_POST_BYTES:
+                _json_response(self, 413, {"ok": False, "error": "payload too large"})
+                return
             raw = self.rfile.read(length)
             try:
                 payload = json.loads(raw.decode("utf-8"))
             except json.JSONDecodeError:
                 _json_response(self, 400, {"ok": False, "error": "invalid json"})
+                return
+            if self.path == "/command-result":
+                try:
+                    artifact_path = record_dom_command_result(config, payload)
+                except (OSError, ValueError, json.JSONDecodeError) as exc:
+                    _json_response(self, 500, {"ok": False, "error": str(exc)})
+                    return
+                _json_response(
+                    self,
+                    200,
+                    {
+                        "ok": True,
+                        "artifact_path": str(artifact_path) if artifact_path else None,
+                    },
+                )
                 return
             config.state_path.parent.mkdir(parents=True, exist_ok=True)
             config.state_path.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
@@ -153,6 +474,26 @@ def make_handler(config: DomBridgeConfig) -> type[BaseHTTPRequestHandler]:
 
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
+            if parsed.path == "/health":
+                _json_response(
+                    self,
+                    200,
+                    {
+                        "ok": True,
+                        "service": "screen-agent-dom-bridge",
+                        "command_path": str(config.command_path),
+                        "registry_path": str(config.registry_path),
+                    },
+                )
+                return
+            if parsed.path == "/command-status":
+                query = parse_qs(parsed.query)
+                command_id = (query.get("id") or [""])[0]
+                if not command_id:
+                    _json_response(self, 400, {"ok": False, "error": "missing id"})
+                    return
+                _json_response(self, 200, dom_command_status(config.command_path, command_id))
+                return
             if parsed.path != "/command":
                 _json_response(self, 404, {"ok": False, "error": "not found"})
                 return
@@ -171,13 +512,27 @@ def make_handler(config: DomBridgeConfig) -> type[BaseHTTPRequestHandler]:
                     payload.get("target_url"),
                     payload.get("target_title"),
                 )
-                legacy_match = not requester["url"] and not requester["title"] and _legacy_queryless_request_matches(
-                    config,
-                    payload,
+                legacy_match = (
+                    not requester["url"]
+                    and not requester["title"]
+                    and _legacy_queryless_request_matches(
+                        config,
+                        payload,
+                    )
                 )
                 if not matches_requester and not legacy_match:
                     _json_response(self, 200, {"action": "none"})
                     return
+                command_id = payload.get("command_id")
+                if isinstance(command_id, str) and command_id:
+                    pending_path = pending_path_for(config.command_path)
+                    if pending_path.exists():
+                        pending = _read_json(pending_path)
+                        commands = pending.get("commands")
+                        if isinstance(commands, dict) and isinstance(commands.get(command_id), dict):
+                            commands[command_id]["status"] = "delivered"
+                            commands[command_id]["delivered_at"] = now_iso()
+                            _write_json_atomic(pending_path, pending)
                 config.command_path.unlink(missing_ok=True)
             except (OSError, json.JSONDecodeError) as exc:
                 _json_response(self, 500, {"ok": False, "error": str(exc)})

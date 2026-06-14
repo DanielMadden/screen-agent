@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://screen-agent.local/schemas/dom-click-artifact.schema.json",
+  "title": "screen-agent DOM click artifact",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "artifact_type",
+    "timestamp",
+    "backend",
+    "command_id",
+    "action",
+    "selector",
+    "clicked",
+    "result_status"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "artifact_type": { "const": "dom-click-result" },
+    "timestamp": { "type": "string" },
+    "backend": { "const": "dom" },
+    "command_id": { "type": "string", "minLength": 1 },
+    "artifact_detail": { "enum": ["minimal", "debug"] },
+    "action": { "const": "click" },
+    "selector": { "type": ["string", "null"] },
+    "target_url": { "type": ["string", "null"] },
+    "target_title": { "type": ["string", "null"] },
+    "target": { "type": ["object", "null"] },
+    "clicked": { "type": "boolean" },
+    "element": { "type": ["object", "null"] },
+    "error": { "type": ["string", "null"] },
+    "result_status": {
+      "enum": ["clicked", "missing-selector", "timeout", "queued", "received", "matched"]
+    },
+    "reported_at": { "type": ["string", "null"] },
+    "created_at": { "type": ["string", "null"] },
+    "artifact_path": { "type": ["string", "null"] }
+  },
+  "additionalProperties": true
+}

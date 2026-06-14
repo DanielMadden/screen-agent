@@ -249,6 +249,9 @@ def normalize_dom_candidates(payload: dict[str, Any], limit: int = 400) -> list[
                 metadata={
                     "backend": "dom",
                     "selector": selector,
+                    "id": item.get("id"),
+                    "test_id": item.get("testId"),
+                    "locator_candidates": item.get("locatorCandidates") or [],
                     "tab_url": payload.get("url"),
                     "tab_title": payload.get("title"),
                 },

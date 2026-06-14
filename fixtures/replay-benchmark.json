@@ -1,0 +1,122 @@
+{
+  "scenarios": [
+    {
+      "name": "exact-selector",
+      "expected_selector": "#save",
+      "artifact": {
+        "command_id": "bench-exact",
+        "selector": "#save",
+        "element": {
+          "label": "Save Draft",
+          "role": "button",
+          "selector": "#save",
+          "id": "save"
+        }
+      },
+      "state": {
+        "title": "Replay Fixture",
+        "url": "https://example.test/replay",
+        "candidates": [
+          {
+            "label": "Cancel",
+            "selector": "#cancel",
+            "role": "button",
+            "bounds": { "x": 1, "y": 2, "width": 3, "height": 4 }
+          },
+          {
+            "label": "Save Draft",
+            "selector": "#save",
+            "id": "save",
+            "role": "button",
+            "bounds": { "x": 5, "y": 6, "width": 7, "height": 8 }
+          }
+        ]
+      }
+    },
+    {
+      "name": "selector-changed-test-id-survives",
+      "expected_selector": "button.primary:nth-of-type(2)",
+      "artifact": {
+        "command_id": "bench-testid",
+        "selector": "#old-save",
+        "element": {
+          "label": "Save Draft",
+          "role": "button",
+          "selector": "#old-save",
+          "testId": "save-draft",
+          "locatorCandidates": [
+            { "strategy": "test-id", "value": "save-draft", "score": 0.95 },
+            { "strategy": "role-name", "role": "button", "name": "Save Draft", "score": 0.85 }
+          ]
+        }
+      },
+      "state": {
+        "title": "Replay Fixture Variant",
+        "url": "https://example.test/replay",
+        "candidates": [
+          {
+            "label": "Archive Item",
+            "selector": "button.warning:nth-of-type(1)",
+            "testId": "archive-item",
+            "role": "button",
+            "locatorCandidates": [
+              { "strategy": "test-id", "value": "archive-item", "score": 0.95 }
+            ],
+            "bounds": { "x": 1, "y": 2, "width": 3, "height": 4 }
+          },
+          {
+            "label": "Save Draft",
+            "selector": "button.primary:nth-of-type(2)",
+            "testId": "save-draft",
+            "role": "button",
+            "locatorCandidates": [
+              { "strategy": "test-id", "value": "save-draft", "score": 0.95 },
+              { "strategy": "role-name", "role": "button", "name": "Save Draft", "score": 0.85 }
+            ],
+            "bounds": { "x": 5, "y": 6, "width": 7, "height": 8 }
+          }
+        ]
+      }
+    },
+    {
+      "name": "role-name-survives-id-and-selector-change",
+      "expected_selector": "button:nth-of-type(3)",
+      "artifact": {
+        "command_id": "bench-role",
+        "selector": "#old-search",
+        "element": {
+          "label": "Search",
+          "role": "button",
+          "selector": "#old-search",
+          "locatorCandidates": [
+            { "strategy": "role-name", "role": "button", "name": "Search", "score": 0.85 }
+          ]
+        }
+      },
+      "state": {
+        "title": "Replay Fixture Role Variant",
+        "url": "https://example.test/replay",
+        "candidates": [
+          {
+            "label": "Settings",
+            "selector": "button:nth-of-type(2)",
+            "role": "button",
+            "locatorCandidates": [
+              { "strategy": "role-name", "role": "button", "name": "Settings", "score": 0.85 }
+            ],
+            "bounds": { "x": 1, "y": 2, "width": 3, "height": 4 }
+          },
+          {
+            "label": "Search",
+            "selector": "button:nth-of-type(3)",
+            "role": "button",
+            "locatorCandidates": [
+              { "strategy": "role-name", "role": "button", "name": "Search", "score": 0.85 }
+            ],
+            "bounds": { "x": 5, "y": 6, "width": 7, "height": 8 }
+          }
+        ]
+      }
+    }
+  ]
+}

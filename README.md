@@ -41,6 +41,13 @@ screen-agent inspect --backend dom --target-title "Safe Click Fixture" --dry-run
 screen-agent propose "click the test button" --backend window-vision
 screen-agent propose "click search" --backend dom --target-title "Safe Click Fixture"
 screen-agent click "click the test button" --backend cursor --lease --approve
+screen-agent click "click search" --backend dom --target-title "Safe Click Fixture" --approve --keep-artifact
+screen-agent artifacts list
+screen-agent artifacts replay .screen-agent/artifacts/dom-clicks/example.json --target-title "Safe Click Fixture"
+screen-agent artifacts clean --older-than-days 30
+screen-agent artifacts benchmark
+screen-agent artifacts export /tmp/screen-agent-artifacts
+.venv/bin/python scripts/verify_dom_fixture.py
 ```
 
 Screenshots are temporary by default and are deleted unless `--keep-artifact` is
@@ -78,6 +85,9 @@ state is written under `.screen-agent/`, which is ignored by git. After changing
 files under `extension/chrome-extension`, reload the unpacked extension in
 `chrome://extensions` so existing tabs use the latest content script.
 
+Use `screen-agent bridge serve-dom --sensitive-domain example.com` to suppress
+detailed click artifacts for additional sensitive hosts.
+
 The DOM bridge keeps a local registry of reported tabs. Use `--target-url` or
 `--target-title` to inspect/propose/click against a specific reported tab instead
 of whichever page reported most recently:
@@ -86,6 +96,43 @@ of whichever page reported most recently:
 screen-agent inspect --backend dom --target-title "Safe Click Fixture"
 screen-agent click "click settings" --backend dom --target-title "Safe Click Fixture" --approve
 ```
+
+When `--keep-artifact` is used with a DOM click, the bridge waits briefly for the
+extension to confirm the click and saves a sanitized JSON artifact under
+`.screen-agent/artifacts/dom-clicks/`. DOM artifacts include command metadata,
+the matched element snapshot, redacted URL context, locator candidates, and click
+status. They do not store input values, cookies, local storage, browser profiles,
+screenshots, or raw page state. Use `--artifact-detail debug` only for local
+diagnostics when the page context is safe to retain.
+
+Artifact replay is dry-run only. `screen-agent artifacts replay ...` loads a
+saved DOM artifact, compares its locator evidence against current extension
+reports, and proposes one target. It does not click.
+
+Artifact cleanup is also gated. `screen-agent artifacts clean` lists what would
+be deleted and exits without deleting unless `--approve` is provided.
+Artifact export follows the same rule: `screen-agent artifacts export DEST`
+prints what would be exported and copies nothing unless `--approve` is supplied.
+
+`screen-agent artifacts benchmark` runs fixture-driven replay locator scenarios,
+including selector-drift cases where test IDs or role/name locators must carry
+the match.
+
+Payload schemas live in [`schemas/`](schemas/) for the DOM command and DOM click
+artifact formats.
+
+The bridge suppresses detailed artifacts for configured sensitive domains such
+as password-manager hosts. Confirmation status is still recorded so the CLI can
+report whether the extension attempted the click.
+Set `SCREEN_AGENT_DOM_SENSITIVE_DOMAINS=example.com,login.example.com` or pass
+`--sensitive-domain` to extend the built-in sensitive-domain list.
+
+See [`docs/browser-extension-verification.md`](docs/browser-extension-verification.md)
+for the real unpacked-extension verification checklist.
+For a dependency-free local end-to-end fixture check, run
+`.venv/bin/python scripts/verify_dom_fixture.py`. It launches an isolated Chrome
+profile, injects the repository content script through DevTools, verifies a DOM
+click, and checks the resulting artifact.
 
 For macOS windows, use `screen-agent windows --all` to find a `window_id`, then
 pass it to capture/propose/click paths that use screenshot, OCR, vision, or

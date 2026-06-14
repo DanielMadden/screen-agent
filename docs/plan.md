@@ -37,6 +37,8 @@ Build a Mac-first desktop control agent that can use screenshots to understand v
 
 ## Next Implementation Path
 
+- Harden DOM click artifacts and replay planning using
+  [`docs/dom-artifacts-roadmap.md`](dom-artifacts-roadmap.md).
 - Add an MCP server wrapper after the CLI behavior is reliable.
 - Add replay only after trace review and explicit workflow approval.
 
