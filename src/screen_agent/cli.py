@@ -266,6 +266,10 @@ def cmd_act(args: argparse.Namespace) -> int:
             settings,
             target_url=args.target_url,
             target_title=args.target_title,
+            # The typed action and the approval flags are the authorization
+            # boundary. Here the free-text instruction is used only to resolve
+            # a selector, so legacy risky-word classification must not erase it.
+            enforce_instruction_safety=False,
         )
         if proposal.target is None or proposal.risk_level == "blocked":
             print_json({"executed": False, "error": "No matching DOM target."})

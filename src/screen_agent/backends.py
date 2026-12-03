@@ -72,6 +72,7 @@ def propose_for_backend(
     window_id: int | None = None,
     target_url: str | None = None,
     target_title: str | None = None,
+    enforce_instruction_safety: bool = True,
 ) -> tuple[Observation, ActionProposal]:
     if backend == "dom":
         candidates, notes = read_dom_candidates(
@@ -82,7 +83,12 @@ def propose_for_backend(
             max_age_seconds=settings.dom_registry_max_age_seconds,
         )
         observation = observation_from_candidates(candidates, notes, "dom")
-        proposal = propose_click(instruction, observation, provider="dom")
+        proposal = propose_click(
+            instruction,
+            observation,
+            provider="dom",
+            enforce_instruction_safety=enforce_instruction_safety,
+        )
         return observation, proposal_for_backend(proposal, "dom")
 
     if backend == "accessibility":
@@ -93,7 +99,12 @@ def propose_for_backend(
             capture_mode="screen",
             window_id=window_id,
         )
-        proposal = propose_click(instruction, observation, provider="accessibility")
+        proposal = propose_click(
+            instruction,
+            observation,
+            provider="accessibility",
+            enforce_instruction_safety=enforce_instruction_safety,
+        )
         return observation, proposal_for_backend(proposal, "accessibility")
 
     if backend == "window-vision":
@@ -113,7 +124,12 @@ def propose_for_backend(
             if proposal:
                 return observation, proposal_for_backend(proposal, "window-vision")
         cleanup_capture(capture.screenshot_path, keep_artifact=keep_artifact)
-        proposal = propose_click(instruction, observation, provider="window-vision")
+        proposal = propose_click(
+            instruction,
+            observation,
+            provider="window-vision",
+            enforce_instruction_safety=enforce_instruction_safety,
+        )
         return observation, proposal_for_backend(proposal, "window-vision")
 
     observation = observe(
@@ -123,7 +139,12 @@ def propose_for_backend(
         capture_mode="screen",
         window_id=window_id,
     )
-    proposal = propose_click(instruction, observation, provider="cursor")
+    proposal = propose_click(
+        instruction,
+        observation,
+        provider="cursor",
+        enforce_instruction_safety=enforce_instruction_safety,
+    )
     return observation, proposal_for_backend(proposal, "cursor")
 
 
@@ -152,6 +173,7 @@ def propose_auto(
     window_id: int | None = None,
     target_url: str | None = None,
     target_title: str | None = None,
+    enforce_instruction_safety: bool = True,
 ) -> tuple[Observation, ActionProposal]:
     last_observation: Observation | None = None
     last_proposal: ActionProposal | None = None
@@ -165,6 +187,7 @@ def propose_auto(
             window_id=window_id,
             target_url=target_url,
             target_title=target_title,
+            enforce_instruction_safety=enforce_instruction_safety,
         )
         last_observation, last_proposal = observation, proposal
         if proposal.target is not None and proposal.risk_level != "blocked":

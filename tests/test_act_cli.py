@@ -1,4 +1,5 @@
 from screen_agent.cli import build_parser, cmd_act
+from screen_agent.models import ActionProposal, Bounds, Observation, TargetCandidate
 
 
 def args(*values):
@@ -81,3 +82,53 @@ def test_scroll_bounds(capsys):
     )
     assert result == 2
     assert "between 1 and 4000" in capsys.readouterr().out
+
+
+def test_approved_submit_resolves_target_without_legacy_word_block(monkeypatch, capsys):
+    target = TargetCandidate(
+        label="Submit Test Form",
+        source="dom",
+        bounds=Bounds(0, 0, 100, 30),
+        confidence=1.0,
+        role="button",
+        metadata={"selector": "#submit", "tab_title": "Fixture"},
+    )
+    observation = Observation("now", None, None, [target])
+    proposal = ActionProposal(
+        "click",
+        "submit the test form",
+        target,
+        target.bounds.center,
+        1.0,
+        "matched",
+        "confirm",
+        "dom",
+        backend="dom",
+    )
+    calls = []
+
+    def fake_propose(*_args, **kwargs):
+        calls.append(kwargs)
+        return observation, proposal
+
+    monkeypatch.setattr("screen_agent.cli.propose_auto", fake_propose)
+    monkeypatch.setattr("screen_agent.cli.write_dom_command", lambda *_a, **_k: "command-1")
+    monkeypatch.setattr(
+        "screen_agent.cli.wait_dom_command_result",
+        lambda *_a, **_k: {"executed": True, "result_status": "executed"},
+    )
+
+    result = cmd_act(
+        args(
+            "submit",
+            "submit the test form",
+            "--target-title",
+            "Fixture",
+            "--approve",
+            "--approve-consequential",
+        )
+    )
+
+    assert result == 0
+    assert calls[0]["enforce_instruction_safety"] is False
+    assert '"executed": true' in capsys.readouterr().out

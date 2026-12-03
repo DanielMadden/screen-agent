@@ -47,9 +47,15 @@ def score_candidate(instruction: str, candidate: TargetCandidate) -> float:
     return max(0.0, min(1.0, score))
 
 
-def propose_click(instruction: str, observation: Observation, provider: str = "local") -> ActionProposal:
-    safety = classify_instruction(instruction)
-    if not safety.allowed:
+def propose_click(
+    instruction: str,
+    observation: Observation,
+    provider: str = "local",
+    *,
+    enforce_instruction_safety: bool = True,
+) -> ActionProposal:
+    safety = classify_instruction(instruction) if enforce_instruction_safety else None
+    if safety is not None and not safety.allowed:
         return ActionProposal(
             action_type="click",
             instruction=instruction,

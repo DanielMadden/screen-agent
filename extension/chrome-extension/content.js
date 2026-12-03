@@ -3,6 +3,7 @@ const BRIDGE_HEADERS = {
   "Content-Type": "application/json",
   "X-Screen-Agent-Bridge": "extension-v1"
 };
+let LAST_COMMAND_ID = null;
 
 function cssSelector(element) {
   if (element.id) {
@@ -174,6 +175,7 @@ async function report() {
         url: location.href,
         title: document.title,
         timestamp: new Date().toISOString(),
+        last_command_id: LAST_COMMAND_ID,
         candidates: collectCandidates()
       })
     });
@@ -389,6 +391,13 @@ async function pollCommand() {
         form.requestSubmit(submitter);
         break;
       }
+    }
+    // Refresh the bridge immediately after a mutation so the next
+    // observe/decide cycle sees the post-action page instead of waiting for
+    // the periodic report. Navigation reports from the newly loaded page.
+    if (command.action !== "navigate") {
+      LAST_COMMAND_ID = command.command_id;
+      await report();
     }
   } catch (_) {
     // Local bridge is optional and may not be running.

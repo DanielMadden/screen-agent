@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Local Action Agent Safe Fixture</title>
+    <style>
+      body { font-family: system-ui, sans-serif; margin: 0; background: #f5f7fa; }
+      main { margin: 0 auto; max-width: 720px; padding: 48px 24px; }
+      form { display: grid; gap: 18px; background: white; padding: 28px; border-radius: 12px; }
+      label { display: grid; gap: 6px; font-weight: 650; }
+      input, select, button { font: inherit; min-height: 44px; padding: 8px 12px; }
+      button { background: #155eef; border: 0; border-radius: 6px; color: white; font-weight: 700; }
+      .spacer { align-items: center; display: flex; height: 760px; justify-content: center; color: #667085; }
+      #complete { background: #067647; display: none; margin-top: 20px; width: 100%; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Local Action Agent Safe Fixture</h1>
+      <p>Isolated multi-step test. No data leaves this page.</p>
+      <form id="test-form">
+        <label for="name-input">Customer name
+          <input id="name-input" name="name" type="text" autocomplete="off" />
+        </label>
+        <label for="plan-select">Plan
+          <select id="plan-select" name="plan">
+            <option value="">Choose a plan</option>
+            <option value="Starter">Starter</option>
+            <option value="Pro">Pro</option>
+          </select>
+        </label>
+        <div class="spacer">Scroll through this local fixture before submitting.</div>
+        <button id="submit-button" type="submit">Submit Test Form</button>
+      </form>
+      <button id="complete" type="button">Workflow Complete</button>
+    </main>
+    <script>
+      document.querySelector("#test-form").addEventListener("submit", (event) => {
+        event.preventDefault();
+        const name = document.querySelector("#name-input").value;
+        const plan = document.querySelector("#plan-select").value;
+        if (name === "Ada" && plan === "Pro") {
+          document.querySelector("#complete").style.display = "block";
+          document.title = "Local Action Agent Workflow Complete";
+        }
+      });
+    </script>
+  </body>
+</html>

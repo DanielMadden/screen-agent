@@ -42,7 +42,7 @@ def test_read_dom_candidates_from_state_file(tmp_path):
 
     candidates, notes = read_dom_candidates(state)
 
-    assert notes == []
+    assert notes == ["dom_page_title=Fixture"]
     assert candidates[0].label == "Test Button"
     assert candidates[0].metadata["selector"] == "#test-button"
 
@@ -493,7 +493,7 @@ def test_read_dom_candidates_from_registry_target(tmp_path):
         target_title="Safe",
     )
 
-    assert notes == []
+    assert notes == ["dom_page_title=Safe Fixture"]
     assert candidates[0].label == "Target Button"
 
 
@@ -542,5 +542,5 @@ def test_read_dom_candidates_can_filter_stale_registry_entries(tmp_path):
         max_age_seconds=30,
     )
 
-    assert notes == []
+    assert notes == ["dom_page_title=Safe Fixture"]
     assert candidates[0].label == "Fresh Button"

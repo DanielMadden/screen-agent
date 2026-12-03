@@ -262,7 +262,15 @@ def read_dom_candidates(
                 else f"No DOM tab matched url={target_url!r} title={target_title!r}."
             ]
         matches.sort(key=lambda item: str(item.get("timestamp") or ""), reverse=True)
-        return normalize_dom_candidates(matches[0]), []
+        selected = matches[0]
+        notes = []
+        title = _clean_string(selected.get("title"))
+        if title:
+            notes.append(f"dom_page_title={title}")
+        command_id = selected.get("last_command_id")
+        if isinstance(command_id, str) and command_id:
+            notes.append(f"dom_report_command_id={command_id}")
+        return normalize_dom_candidates(selected), notes
 
     if not state_path.exists():
         return [], [f"DOM bridge state not found at {state_path}; start the bridge and extension."]
@@ -270,7 +278,14 @@ def read_dom_candidates(
         payload = _read_json(state_path)
     except (OSError, json.JSONDecodeError) as exc:
         return [], [f"DOM bridge state unreadable: {exc}"]
-    return normalize_dom_candidates(payload), []
+    notes = []
+    title = _clean_string(payload.get("title"))
+    if title:
+        notes.append(f"dom_page_title={title}")
+    command_id = payload.get("last_command_id")
+    if isinstance(command_id, str) and command_id:
+        notes.append(f"dom_report_command_id={command_id}")
+    return normalize_dom_candidates(payload), notes
 
 
 def write_dom_command(
