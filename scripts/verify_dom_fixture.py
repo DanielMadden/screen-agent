@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Verify the DOM bridge fixture flow with an isolated Chrome profile.
 
-This harness uses Chrome DevTools Protocol to inject the repository's
-content.js into the safe fixture page. That keeps the test dependency-free while
-still exercising the real content script, bridge command polling, DOM click,
-result confirmation, and artifact writing path.
+This harness loads the repository's extension into an isolated Chrome for
+Testing profile. It exercises the real service-worker proxy, content script,
+bridge command polling, DOM click, result confirmation, and artifact path.
 """
 
 from __future__ import annotations
@@ -28,10 +27,7 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-BRIDGE_PORT = 8765
-FIXTURE_PORT = 8010
-DEBUG_PORT = 9222
+CHROME_APP_NAME = "Google Chrome for Testing.app"
 
 
 def wait_for_url(url: str, timeout: float = 10.0) -> None:
@@ -43,6 +39,26 @@ def wait_for_url(url: str, timeout: float = 10.0) -> None:
         except (OSError, urllib.error.URLError):
             time.sleep(0.1)
     raise RuntimeError(f"Timed out waiting for {url}")
+
+
+def available_port() -> int:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return int(listener.getsockname()[1])
+
+
+def find_test_chrome() -> Path:
+    override = os.environ.get("SCREEN_AGENT_TEST_CHROME")
+    if override:
+        return Path(override).expanduser()
+    cache = Path.home() / "Library/Caches/ms-playwright"
+    candidates = sorted(
+        cache.glob(
+            f"chromium-*/chrome-mac-arm64/{CHROME_APP_NAME}/Contents/MacOS/"
+            "Google Chrome for Testing"
+        )
+    )
+    return candidates[-1] if candidates else Path("/missing/chrome-for-testing")
 
 
 class CdpClient:
@@ -112,8 +128,10 @@ class CdpClient:
                 return parsed
 
 
-def selected_fixture_target() -> dict[str, Any]:
-    targets = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{DEBUG_PORT}/json/list").read())
+def selected_fixture_target(debug_port: int) -> dict[str, Any]:
+    targets = json.loads(
+        urllib.request.urlopen(f"http://127.0.0.1:{debug_port}/json/list").read()
+    )
     for target in targets:
         if target.get("type") == "page" and "safe-click-fixture.html" in target.get("url", ""):
             return target
@@ -159,12 +177,31 @@ def parse_json_objects(text: str) -> list[dict[str, Any]]:
 
 
 def main() -> int:
-    if not CHROME.exists():
-        print(f"Chrome not found at {CHROME}", file=sys.stderr)
+    chrome_binary = find_test_chrome()
+    if not chrome_binary.exists():
+        print(
+            "Chrome for Testing was not found in the Playwright cache; "
+            "set SCREEN_AGENT_TEST_CHROME to its executable path",
+            file=sys.stderr,
+        )
         return 2
 
+    bridge_port = available_port()
+    fixture_port = available_port()
+    debug_port = available_port()
     runtime_dir = Path(tempfile.mkdtemp(prefix="screen-agent-dom-fixture-"))
     profile_dir = runtime_dir / "chrome-profile"
+    extension_dir = runtime_dir / "screen-agent-extension"
+    shutil.copytree(ROOT / "extension/chrome-extension", extension_dir)
+    worker_path = extension_dir / "service_worker.js"
+    worker_path.write_text(
+        worker_path.read_text(encoding="utf-8").replace(
+            'const BRIDGE_ORIGIN = "http://127.0.0.1:8765";',
+            f'const BRIDGE_ORIGIN = "http://127.0.0.1:{bridge_port}";',
+            1,
+        ),
+        encoding="utf-8",
+    )
     env = {
         **os.environ,
         "SCREEN_AGENT_DOM_STATE_PATH": str(runtime_dir / "dom" / "latest.json"),
@@ -176,6 +213,8 @@ def main() -> int:
             str(ROOT / ".venv/bin/screen-agent"),
             "bridge",
             "serve-dom",
+            "--port",
+            str(bridge_port),
             "--allow-unsafe-test-clients",
         ],
         cwd=ROOT,
@@ -185,7 +224,7 @@ def main() -> int:
         text=True,
     )
     fixture_server = subprocess.Popen(
-        [sys.executable, "-m", "http.server", str(FIXTURE_PORT), "--bind", "127.0.0.1"],
+        [sys.executable, "-m", "http.server", str(fixture_port), "--bind", "127.0.0.1"],
         cwd=ROOT / "fixtures",
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -193,13 +232,16 @@ def main() -> int:
     )
     chrome = subprocess.Popen(
         [
-            str(CHROME),
+            str(chrome_binary),
             f"--user-data-dir={profile_dir}",
-            f"--remote-debugging-port={DEBUG_PORT}",
+            f"--remote-debugging-port={debug_port}",
+            f"--load-extension={extension_dir}",
+            f"--disable-extensions-except={extension_dir}",
+            "--use-mock-keychain",
             "--no-first-run",
             "--no-default-browser-check",
             "--new-window",
-            f"http://127.0.0.1:{FIXTURE_PORT}/safe-click-fixture.html",
+            f"http://127.0.0.1:{fixture_port}/safe-click-fixture.html",
         ],
         cwd=ROOT,
         stdout=subprocess.PIPE,
@@ -207,11 +249,11 @@ def main() -> int:
         text=True,
     )
     try:
-        wait_for_url(f"http://127.0.0.1:{BRIDGE_PORT}/health")
-        wait_for_url(f"http://127.0.0.1:{FIXTURE_PORT}/safe-click-fixture.html")
-        wait_for_url(f"http://127.0.0.1:{DEBUG_PORT}/json/version")
+        wait_for_url(f"http://127.0.0.1:{bridge_port}/health")
+        wait_for_url(f"http://127.0.0.1:{fixture_port}/safe-click-fixture.html")
+        wait_for_url(f"http://127.0.0.1:{debug_port}/json/version")
 
-        target = selected_fixture_target()
+        target = selected_fixture_target(debug_port)
         cdp = CdpClient(target["webSocketDebuggerUrl"])
         try:
             cdp.call("Runtime.enable")
@@ -230,34 +272,6 @@ def main() -> int:
                 time.sleep(0.1)
             else:
                 raise RuntimeError(f"Fixture page was not ready: {ready!r}")
-            content = (ROOT / "extension/chrome-extension/content.js").read_text(encoding="utf-8")
-            cdp_value(
-                cdp.call(
-                    "Runtime.evaluate",
-                    {
-                        "expression": f"{content}\nreport()",
-                        "awaitPromise": True,
-                        "returnByValue": True,
-                    },
-                )
-            )
-            probe = cdp_value(
-                cdp.call(
-                    "Runtime.evaluate",
-                    {
-                        "expression": """
-                        (async () => {
-                          const response = await fetch('http://127.0.0.1:8765/health');
-                          return { ok: response.ok, status: response.status };
-                        })()
-                        """,
-                        "awaitPromise": True,
-                        "returnByValue": True,
-                    },
-                )
-            )
-            if not probe or not probe.get("ok"):
-                raise RuntimeError(f"Bridge fetch probe failed: {probe!r}")
         finally:
             cdp.close()
 
@@ -270,7 +284,7 @@ def main() -> int:
                     "--backend",
                     "dom",
                     "--target-url",
-                    f"127.0.0.1:{FIXTURE_PORT}",
+                    f"127.0.0.1:{fixture_port}",
                     "--target-title",
                     "screen-agent Safe Click Fixture",
                     "--limit",
@@ -282,7 +296,7 @@ def main() -> int:
                 break
             time.sleep(0.2)
         else:
-            raise RuntimeError("Injected content script did not report fixture DOM candidates.")
+            raise RuntimeError("Loaded extension did not report fixture DOM candidates.")
 
         click = run_command(
             [
@@ -292,7 +306,7 @@ def main() -> int:
                 "--backend",
                 "dom",
                 "--target-url",
-                f"127.0.0.1:{FIXTURE_PORT}",
+                f"127.0.0.1:{fixture_port}",
                 "--target-title",
                 "screen-agent Safe Click Fixture",
                 "--approve",
@@ -312,7 +326,7 @@ def main() -> int:
         if artifact.get("result_status") != "clicked" or artifact.get("schema_version") != 1:
             raise RuntimeError(f"Unexpected artifact: {artifact}")
 
-        cdp = CdpClient(selected_fixture_target()["webSocketDebuggerUrl"])
+        cdp = CdpClient(selected_fixture_target(debug_port)["webSocketDebuggerUrl"])
         try:
             page_result = cdp.call(
                 "Runtime.evaluate",

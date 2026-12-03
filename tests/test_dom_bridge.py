@@ -4,6 +4,7 @@ import urllib.error
 import urllib.request
 from datetime import UTC, datetime
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 
 from screen_agent.dom_bridge import (
     BRIDGE_HEADER,
@@ -19,6 +20,21 @@ from screen_agent.dom_bridge import (
     wait_dom_command_result,
     write_dom_command,
 )
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_extension_routes_loopback_requests_through_service_worker():
+    content = (ROOT / "extension/chrome-extension/content.js").read_text(encoding="utf-8")
+    worker = (ROOT / "extension/chrome-extension/service_worker.js").read_text(
+        encoding="utf-8"
+    )
+
+    assert "chrome.runtime.sendMessage" in content
+    assert "fetch(`${BRIDGE_ORIGIN}" not in content
+    assert "chrome.runtime.onMessage.addListener" in worker
+    assert 'sender.id !== chrome.runtime.id' in worker
+    assert '"X-Screen-Agent-Bridge": BRIDGE_HEADER_VALUE' in worker
 
 
 def test_read_dom_candidates_from_state_file(tmp_path):

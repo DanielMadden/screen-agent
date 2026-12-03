@@ -88,7 +88,9 @@ anti-detection layer.
 4. Load unpacked extension from `extension/chrome-extension`.
 5. Run `screen-agent inspect --backend dom --dry-run`.
 
-The extension reports visible interactive element metadata to localhost. Runtime
+The extension reports visible interactive element metadata to localhost. Its
+service worker owns loopback network requests, so ordinary webpage JavaScript
+cannot call the bridge by imitating the content script's custom header. Runtime
 state is written under `.screen-agent/`, which is ignored by git. After changing
 files under `extension/chrome-extension`, reload the unpacked extension in
 `chrome://extensions` so existing tabs use the latest content script.

@@ -1,9 +1,25 @@
-const BRIDGE_ORIGIN = "http://127.0.0.1:8765";
-const BRIDGE_HEADERS = {
-  "Content-Type": "application/json",
-  "X-Screen-Agent-Bridge": "extension-v1"
-};
 let LAST_COMMAND_ID = null;
+
+function bridgeRequest(path, options = {}) {
+  return new Promise((resolve, reject) => {
+    chrome.runtime.sendMessage({
+      type: "screen-agent-bridge-request",
+      path,
+      method: options.method || "GET",
+      body: options.body
+    }, (response) => {
+      if (chrome.runtime.lastError) {
+        reject(new Error("local bridge extension is unavailable"));
+        return;
+      }
+      if (!response?.ok) {
+        reject(new Error(response?.error || "local bridge request failed"));
+        return;
+      }
+      resolve(response.payload);
+    });
+  });
+}
 
 function cssSelector(element) {
   if (element.id) {
@@ -168,9 +184,8 @@ function elementSnapshot(element) {
 
 async function report() {
   try {
-    await fetch(`${BRIDGE_ORIGIN}/report`, {
+    await bridgeRequest("/report", {
       method: "POST",
-      headers: BRIDGE_HEADERS,
       body: JSON.stringify({
         url: location.href,
         title: document.title,
@@ -202,15 +217,8 @@ async function reportCommandResult(command, result) {
   };
   const body = JSON.stringify(payload);
   try {
-    // sendBeacon cannot attach the bridge capability header.
-  } catch (_) {
-    // Fall back to fetch below.
-  }
-  try {
-    await fetch(`${BRIDGE_ORIGIN}/command-result`, {
+    await bridgeRequest("/command-result", {
       method: "POST",
-      headers: BRIDGE_HEADERS,
-      keepalive: true,
       body
     });
   } catch (_) {
@@ -224,10 +232,7 @@ async function pollCommand() {
       url: location.href,
       title: document.title
     });
-    const response = await fetch(`${BRIDGE_ORIGIN}/command?${params.toString()}`, {
-      headers: BRIDGE_HEADERS
-    });
-    const command = await response.json();
+    const command = await bridgeRequest(`/command?${params.toString()}`);
     const element = command.selector ? document.querySelector(command.selector) : null;
     const needsElement = ["click", "type", "select", "press", "submit"].includes(command.action);
     if (needsElement && !element) {
