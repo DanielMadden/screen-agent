@@ -1,5 +1,7 @@
 # screen-agent
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 `screen-agent` is a Mac-first prototype for a screenshot-driven desktop control
 agent. The intended loop is:
 
@@ -150,3 +152,7 @@ keys, screenshots with sensitive content, or other sensitive material into logs
 or git.
 
 See [`docs/safety.md`](docs/safety.md) before adding real screen control.
+
+## License
+
+MIT. See [`LICENSE`](LICENSE).
