@@ -21,6 +21,8 @@ MAX_STRING_LENGTH = 240
 MAX_LIST_ITEMS = 20
 MAX_DICT_ITEMS = 40
 MAX_POST_BYTES = 128 * 1024
+BRIDGE_HEADER = "X-Screen-Agent-Bridge"
+BRIDGE_HEADER_VALUE = "extension-v1"
 
 
 @dataclass(frozen=True)
@@ -31,6 +33,7 @@ class DomBridgeConfig:
     registry_path: Path = Path(".screen-agent/dom/tabs.json")
     command_path: Path = Path(".screen-agent/dom/command.json")
     artifact_dir: Path = Path(".screen-agent/artifacts/dom-clicks")
+    allow_unsafe_test_clients: bool = False
     sensitive_domains: tuple[str, ...] = (
         "1password.com",
         "account.apple.com",
@@ -90,13 +93,27 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     temporary = path.with_suffix(f"{path.suffix}.tmp")
     temporary.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
     temporary.replace(path)
+    path.chmod(0o600)
 
 
 def _matches_target(payload: dict[str, Any], target_url: str | None, target_title: str | None) -> bool:
     url = str(payload.get("url") or "")
     title = str(payload.get("title") or "")
+    url_matches = True
+    if target_url is not None:
+        expected = urlparse(target_url)
+        actual = urlparse(url)
+        if expected.scheme and expected.hostname:
+            url_matches = bool(
+                actual.scheme == expected.scheme
+                and actual.hostname == expected.hostname
+                and actual.port == expected.port
+                and (not expected.path or actual.path.startswith(expected.path))
+            )
+        else:
+            url_matches = target_url in url
     return bool(
-        (target_url is None or target_url in url)
+        url_matches
         and (target_title is None or target_title.lower() in title.lower())
     )
 
@@ -258,7 +275,7 @@ def read_dom_candidates(
 
 def write_dom_command(
     command_path: Path,
-    selector: str,
+    selector: str | None,
     action: str = "click",
     *,
     target_url: str | None = None,
@@ -266,7 +283,41 @@ def write_dom_command(
     keep_artifact: bool = False,
     artifact_detail: str = "minimal",
     target: dict[str, Any] | None = None,
+    value: str | None = None,
+    key: str | None = None,
+    direction: str | None = None,
+    pixels: int | None = None,
+    destination_url: str | None = None,
+    allow_consequential: bool = False,
 ) -> str:
+    supported = {"click", "type", "select", "scroll", "press", "navigate", "submit"}
+    if action not in supported:
+        raise ValueError(f"unsupported DOM action: {action}")
+    if action in {"click", "type", "select", "press", "submit"} and not selector:
+        raise ValueError(f"{action} requires a selector")
+    if action in {"type", "select"} and value is None:
+        raise ValueError(f"{action} requires a value")
+    if action not in {"type", "select"} and value is not None:
+        raise ValueError(f"{action} does not accept a value")
+    if action == "press" and not key:
+        raise ValueError("press requires a key")
+    if action != "press" and key is not None:
+        raise ValueError(f"{action} does not accept a key")
+    if action == "scroll":
+        if direction not in {"up", "down"} or not isinstance(pixels, int) or not 1 <= pixels <= 4000:
+            raise ValueError("scroll requires direction up/down and pixels from 1 to 4000")
+    elif direction is not None or pixels is not None:
+        raise ValueError(f"{action} does not accept scroll parameters")
+    if action == "navigate":
+        parsed_destination = urlparse(destination_url or "")
+        if (
+            parsed_destination.scheme not in {"http", "https"}
+            or not parsed_destination.hostname
+            or parsed_destination.username
+        ):
+            raise ValueError("navigate requires a safe absolute HTTP(S) destination")
+    elif destination_url is not None:
+        raise ValueError(f"{action} does not accept destination_url")
     command_path.parent.mkdir(parents=True, exist_ok=True)
     command_id = uuid.uuid4().hex
     payload: dict[str, Any] = {
@@ -279,7 +330,16 @@ def write_dom_command(
         "target": _clean_dict(target) if keep_artifact and target else None,
         "target_url": target_url,
         "target_title": target_title,
+        "allow_consequential": allow_consequential,
     }
+    optional = {
+        "value": value,
+        "key": key,
+        "direction": direction,
+        "pixels": pixels,
+        "destination_url": destination_url,
+    }
+    payload.update({field: item for field, item in optional.items() if item is not None})
     pending_path = pending_path_for(command_path)
     pending: dict[str, Any] = {"commands": {}}
     if pending_path.exists():
@@ -289,14 +349,38 @@ def write_dom_command(
             pending = {"commands": {}}
     commands = pending.setdefault("commands", {})
     if isinstance(commands, dict):
+        safe_payload = {field: item for field, item in payload.items() if field != "value"}
+        if value is not None:
+            safe_payload["value_present"] = True
         commands[command_id] = {
-            **payload,
+            **safe_payload,
             "status": "queued",
             "result_path": str(result_path_for(command_path, command_id)),
         }
     _write_json_atomic(pending_path, pending)
     _write_json_atomic(command_path, payload)
     return command_id
+
+
+def cancel_dom_command(command_path: Path, command_id: str) -> None:
+    """Remove an undelivered command and its redacted registry entry."""
+    if command_path.exists():
+        try:
+            payload = _read_json(command_path)
+        except (OSError, json.JSONDecodeError):
+            payload = {}
+        if payload.get("command_id") == command_id:
+            command_path.unlink(missing_ok=True)
+    pending_path = pending_path_for(command_path)
+    if pending_path.exists():
+        try:
+            pending = _read_json(pending_path)
+        except (OSError, json.JSONDecodeError):
+            pending = {}
+        commands = pending.get("commands")
+        if isinstance(commands, dict):
+            commands.pop(command_id, None)
+            _write_json_atomic(pending_path, pending)
 
 
 def _safe_artifact_name(command_id: str | None) -> str:
@@ -327,14 +411,17 @@ def record_dom_command_result(config: DomBridgeConfig, payload: dict[str, Any]) 
     detail = str(command.get("artifact_detail") or "minimal")
     if detail != "debug":
         detail = "minimal"
-    result_status = "clicked" if payload.get("clicked") else "missing-selector"
+    executed = bool(payload.get("executed", payload.get("clicked")))
+    result_status = str(payload.get("result_status") or ("clicked" if executed else "failed"))
     sensitive_url = _is_sensitive_url(
         command.get("target_url") or payload.get("target_url"),
         config.sensitive_domains,
     )
     result = {
         "schema_version": ARTIFACT_SCHEMA_VERSION,
-        "artifact_type": "dom-click-result",
+        "artifact_type": (
+            "dom-click-result" if payload.get("action") == "click" else "dom-action-result"
+        ),
         "timestamp": now_iso(),
         "backend": "dom",
         "command_id": command_id,
@@ -344,7 +431,8 @@ def record_dom_command_result(config: DomBridgeConfig, payload: dict[str, Any]) 
         "target_url": _redact_url(payload.get("target_url"), detail=detail),
         "target_title": "[REDACTED]" if sensitive_url else _clean_string(payload.get("target_title")),
         "target": None if sensitive_url else _clean_dict(payload.get("target")),
-        "clicked": bool(payload.get("clicked")),
+        "executed": executed,
+        "clicked": bool(payload.get("clicked", executed if payload.get("action") == "click" else False)),
         "element": None if sensitive_url else _clean_element(payload.get("element"), detail=detail),
         "error": _clean_string(payload.get("error")),
         "result_status": result_status,
@@ -408,13 +496,20 @@ def dom_command_status(command_path: Path, command_id: str) -> dict[str, Any]:
     return {"found": False, "command_id": command_id}
 
 
-def _json_response(handler: BaseHTTPRequestHandler, status: int, payload: dict[str, Any]) -> None:
+def _json_response(
+    handler: BaseHTTPRequestHandler,
+    status: int,
+    payload: dict[str, Any],
+    *,
+    allow_bridge_header: bool = False,
+) -> None:
     body = json.dumps(payload).encode("utf-8")
     handler.send_response(status)
     handler.send_header("Content-Type", "application/json")
     handler.send_header("Access-Control-Allow-Origin", "*")
     handler.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-    handler.send_header("Access-Control-Allow-Headers", "Content-Type")
+    allowed_headers = "Content-Type, X-Screen-Agent-Bridge" if allow_bridge_header else "Content-Type"
+    handler.send_header("Access-Control-Allow-Headers", allowed_headers)
     handler.send_header("Content-Length", str(len(body)))
     handler.end_headers()
     handler.wfile.write(body)
@@ -422,13 +517,24 @@ def _json_response(handler: BaseHTTPRequestHandler, status: int, payload: dict[s
 
 def make_handler(config: DomBridgeConfig) -> type[BaseHTTPRequestHandler]:
     class DomBridgeHandler(BaseHTTPRequestHandler):
+        def _authorized(self) -> bool:
+            return self.headers.get(BRIDGE_HEADER) == BRIDGE_HEADER_VALUE
+
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             return
 
         def do_OPTIONS(self) -> None:
-            _json_response(self, 204, {})
+            _json_response(
+                self,
+                204,
+                {},
+                allow_bridge_header=config.allow_unsafe_test_clients,
+            )
 
         def do_POST(self) -> None:
+            if not self._authorized():
+                _json_response(self, 403, {"ok": False, "error": "unauthorized bridge client"})
+                return
             if self.path not in {"/report", "/command-result"}:
                 _json_response(self, 404, {"ok": False, "error": "not found"})
                 return
@@ -485,6 +591,9 @@ def make_handler(config: DomBridgeConfig) -> type[BaseHTTPRequestHandler]:
                         "registry_path": str(config.registry_path),
                     },
                 )
+                return
+            if not self._authorized():
+                _json_response(self, 403, {"ok": False, "error": "unauthorized bridge client"})
                 return
             if parsed.path == "/command-status":
                 query = parse_qs(parsed.query)

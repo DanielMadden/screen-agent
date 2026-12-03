@@ -44,6 +44,12 @@ screen-agent propose "click the test button" --backend window-vision
 screen-agent propose "click search" --backend dom --target-title "Safe Click Fixture"
 screen-agent click "click the test button" --backend cursor --lease --approve
 screen-agent click "click search" --backend dom --target-title "Safe Click Fixture" --approve --keep-artifact
+screen-agent act type "name field" --value "Ada" --target-title "Safe Click Fixture" --approve
+screen-agent act select "plan selector" --value "Pro" --target-title "Safe Click Fixture" --approve
+screen-agent act scroll "scroll down" --pixels 600 --target-title "Safe Click Fixture" --approve
+screen-agent act press "search field" --key Enter --target-title "Safe Click Fixture" --approve
+screen-agent act navigate "open next page" --destination-url "https://example.com/next" --target-title "Safe Click Fixture" --approve
+screen-agent act submit "submit test form" --target-title "Safe Click Fixture" --approve --approve-consequential
 screen-agent artifacts list
 screen-agent artifacts replay .screen-agent/artifacts/dom-clicks/example.json --target-title "Safe Click Fixture"
 screen-agent artifacts clean --older-than-days 30
@@ -131,6 +137,15 @@ Set `SCREEN_AGENT_DOM_SENSITIVE_DOMAINS=example.com,login.example.com` or pass
 
 See [`docs/browser-extension-verification.md`](docs/browser-extension-verification.md)
 for the real unpacked-extension verification checklist.
+
+Typed DOM actions support `click`, `type`, `select`, `scroll`, `press`,
+`navigate`, and `submit`. Every live action requires `--approve`; submission
+also requires `--approve-consequential`. Typed values are delivered through a
+short-lived owner-only command file and are excluded from pending registries,
+results, traces, and artifacts. Do not use this path for passwords, one-time
+codes, payment data, tokens, or other secrets.
+Wrappers should prefer `--value-stdin` so ordinary typed values are absent from
+process arguments.
 For a dependency-free local end-to-end fixture check, run
 `.venv/bin/python scripts/verify_dom_fixture.py`. It launches an isolated Chrome
 profile, injects the repository content script through DevTools, verifies a DOM

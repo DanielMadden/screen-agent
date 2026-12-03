@@ -14,7 +14,12 @@ def test_cmd_bridge_honors_dom_state_env(monkeypatch, tmp_path):
     args = type(
         "Args",
         (),
-        {"host": "127.0.0.1", "port": 9999, "sensitive_domain": ["example.test"]},
+        {
+            "host": "127.0.0.1",
+            "port": 9999,
+            "sensitive_domain": ["example.test"],
+            "allow_unsafe_test_clients": False,
+        },
     )()
 
     assert cmd_bridge(args) == 0

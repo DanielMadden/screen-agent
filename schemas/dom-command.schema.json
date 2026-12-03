@@ -3,17 +3,32 @@
   "$id": "https://screen-agent.local/schemas/dom-command.schema.json",
   "title": "screen-agent DOM command",
   "type": "object",
-  "required": ["action", "command_id", "selector", "artifact_requested", "created_at"],
+  "required": ["action", "command_id", "artifact_requested", "created_at"],
   "properties": {
-    "action": { "const": "click" },
+    "action": { "enum": ["click", "type", "select", "scroll", "press", "navigate", "submit"] },
     "command_id": { "type": "string", "minLength": 1 },
     "created_at": { "type": "string" },
     "artifact_requested": { "type": "boolean" },
     "artifact_detail": { "enum": ["minimal", "debug"] },
-    "selector": { "type": "string", "minLength": 1 },
+    "selector": { "type": ["string", "null"] },
+    "value": { "type": "string", "maxLength": 10000 },
+    "key": { "type": "string" },
+    "direction": { "enum": ["up", "down"] },
+    "pixels": { "type": "integer", "minimum": 1, "maximum": 4000 },
+    "destination_url": { "type": "string", "format": "uri" },
+    "allow_consequential": { "type": "boolean" },
     "target_url": { "type": ["string", "null"] },
     "target_title": { "type": ["string", "null"] },
     "target": { "type": ["object", "null"] }
   },
+  "oneOf": [
+    { "properties": { "action": { "const": "click" } }, "required": ["selector"] },
+    { "properties": { "action": { "const": "type" } }, "required": ["selector", "value"] },
+    { "properties": { "action": { "const": "select" } }, "required": ["selector", "value"] },
+    { "properties": { "action": { "const": "scroll" } }, "required": ["direction", "pixels"] },
+    { "properties": { "action": { "const": "press" } }, "required": ["selector", "key"] },
+    { "properties": { "action": { "const": "navigate" } }, "required": ["destination_url"] },
+    { "properties": { "action": { "const": "submit" } }, "required": ["selector"] }
+  ],
   "additionalProperties": false
 }

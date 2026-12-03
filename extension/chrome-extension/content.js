@@ -1,4 +1,8 @@
 const BRIDGE_ORIGIN = "http://127.0.0.1:8765";
+const BRIDGE_HEADERS = {
+  "Content-Type": "application/json",
+  "X-Screen-Agent-Bridge": "extension-v1"
+};
 
 function cssSelector(element) {
   if (element.id) {
@@ -27,9 +31,34 @@ function cssSelector(element) {
 function labelFor(element) {
   const aria = element.getAttribute("aria-label");
   const title = element.getAttribute("title");
-  const value = element.getAttribute("value");
+  const inputType = element instanceof HTMLInputElement
+    ? (element.getAttribute("type") || "text").toLowerCase()
+    : null;
+  const safeValue = ["button", "submit", "reset"].includes(inputType)
+    ? element.getAttribute("value")
+    : null;
+  const associatedLabel = element.labels && element.labels.length
+    ? Array.from(element.labels).map((label) => label.textContent || "").join(" ")
+    : null;
+  const placeholder = element.getAttribute("placeholder");
+  const name = element.getAttribute("name");
   const text = element.innerText || element.textContent;
-  return (aria || title || value || text || "").trim().replace(/\s+/g, " ").slice(0, 160);
+  return (aria || associatedLabel || title || placeholder || name || safeValue || text || "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .slice(0, 160);
+}
+
+function isSubmitCapable(element) {
+  if (!element) return false;
+  if (element instanceof HTMLFormElement) return true;
+  if (element instanceof HTMLButtonElement) {
+    return (element.getAttribute("type") || "submit").toLowerCase() === "submit";
+  }
+  if (element instanceof HTMLInputElement) {
+    return ["submit", "image"].includes((element.getAttribute("type") || "text").toLowerCase());
+  }
+  return false;
 }
 
 function locatorCandidates(element) {
@@ -80,6 +109,9 @@ function collectCandidates() {
         selector: cssSelector(element),
         tag: element.tagName.toLowerCase(),
         role: element.getAttribute("role") || element.tagName.toLowerCase(),
+        inputType: element.tagName.toLowerCase() === "input"
+          ? element.getAttribute("type") || "text"
+          : null,
         id: element.id || null,
         testId: element.getAttribute("data-testid") || element.getAttribute("data-test") || null,
         locatorCandidates: locatorCandidates(element),
@@ -137,7 +169,7 @@ async function report() {
   try {
     await fetch(`${BRIDGE_ORIGIN}/report`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: BRIDGE_HEADERS,
       body: JSON.stringify({
         url: location.href,
         title: document.title,
@@ -159,24 +191,23 @@ async function reportCommandResult(command, result) {
     target_url: command.target_url,
     target_title: command.target_title,
     target: command.target || null,
-    clicked: result.clicked,
+    executed: Boolean(result.executed ?? result.clicked),
+    clicked: Boolean(result.clicked),
+    result_status: result.result_status || null,
     element: result.element || null,
     error: result.error || null,
     reported_at: new Date().toISOString()
   };
   const body = JSON.stringify(payload);
   try {
-    if (navigator.sendBeacon) {
-      const blob = new Blob([body], { type: "application/json" });
-      navigator.sendBeacon(`${BRIDGE_ORIGIN}/command-result`, blob);
-    }
+    // sendBeacon cannot attach the bridge capability header.
   } catch (_) {
     // Fall back to fetch below.
   }
   try {
     await fetch(`${BRIDGE_ORIGIN}/command-result`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: BRIDGE_HEADERS,
       keepalive: true,
       body
     });
@@ -191,19 +222,172 @@ async function pollCommand() {
       url: location.href,
       title: document.title
     });
-    const response = await fetch(`${BRIDGE_ORIGIN}/command?${params.toString()}`);
+    const response = await fetch(`${BRIDGE_ORIGIN}/command?${params.toString()}`, {
+      headers: BRIDGE_HEADERS
+    });
     const command = await response.json();
-    if (command.action === "click" && command.selector) {
-      const element = document.querySelector(command.selector);
-      if (element) {
-        const snapshot = elementSnapshot(element);
-        await reportCommandResult(command, { clicked: true, element: snapshot });
-        element.click();
-      } else {
+    const element = command.selector ? document.querySelector(command.selector) : null;
+    const needsElement = ["click", "type", "select", "press", "submit"].includes(command.action);
+    if (needsElement && !element) {
+      await reportCommandResult(command, {
+        executed: false,
+        result_status: "missing-selector",
+        error: "selector did not match an element"
+      });
+      return;
+    }
+    const snapshot = elementSnapshot(element);
+    switch (command.action) {
+      case "click":
+        if (isSubmitCapable(element) && !command.allow_consequential) {
+          await reportCommandResult(command, {
+            executed: false,
+            result_status: "consequential-approval-required",
+            error: "target is submission-capable"
+          });
+          break;
+        }
         await reportCommandResult(command, {
-          clicked: false,
-          error: "selector did not match an element"
+          executed: true,
+          clicked: true,
+          result_status: "clicked",
+          element: snapshot
         });
+        element.click();
+        break;
+      case "type": {
+        const editable = element instanceof HTMLInputElement
+          || element instanceof HTMLTextAreaElement
+          || element.isContentEditable;
+        if (!editable) {
+          await reportCommandResult(command, {
+            executed: false,
+            result_status: "invalid-target",
+            error: "target is not editable"
+          });
+          break;
+        }
+        element.focus();
+        if (element.isContentEditable) {
+          element.textContent = command.value;
+        } else {
+          const prototype = element instanceof HTMLTextAreaElement
+            ? HTMLTextAreaElement.prototype
+            : HTMLInputElement.prototype;
+          Object.getOwnPropertyDescriptor(prototype, "value").set.call(element, command.value);
+        }
+        element.dispatchEvent(new InputEvent("input", {
+          bubbles: true,
+          inputType: "insertText",
+          data: null
+        }));
+        element.dispatchEvent(new Event("change", { bubbles: true }));
+        await reportCommandResult(command, {
+          executed: true,
+          result_status: "typed",
+          element: snapshot
+        });
+        break;
+      }
+      case "select": {
+        if (!(element instanceof HTMLSelectElement)) {
+          await reportCommandResult(command, {
+            executed: false,
+            result_status: "invalid-target",
+            error: "target is not a select"
+          });
+          break;
+        }
+        const option = Array.from(element.options).find(
+          (item) => item.value === command.value || item.text === command.value
+        );
+        if (!option) {
+          await reportCommandResult(command, {
+            executed: false,
+            result_status: "missing-option",
+            error: "option not found"
+          });
+          break;
+        }
+        element.value = option.value;
+        element.dispatchEvent(new Event("input", { bubbles: true }));
+        element.dispatchEvent(new Event("change", { bubbles: true }));
+        await reportCommandResult(command, {
+          executed: true,
+          result_status: "selected",
+          element: snapshot
+        });
+        break;
+      }
+      case "scroll":
+        if (command.selector && element) {
+          element.scrollIntoView({ behavior: "instant", block: "center" });
+        } else {
+          window.scrollBy({
+            top: command.direction === "up" ? -command.pixels : command.pixels,
+            behavior: "instant"
+          });
+        }
+        await reportCommandResult(command, {
+          executed: true,
+          result_status: "scrolled",
+          element: snapshot
+        });
+        break;
+      case "press": {
+        if (command.key === "Enter" && !command.allow_consequential) {
+          await reportCommandResult(command, {
+            executed: false,
+            result_status: "consequential-approval-required",
+            error: "Enter may submit a form"
+          });
+          break;
+        }
+        element.focus();
+        const keydown = new KeyboardEvent("keydown", {
+          key: command.key,
+          bubbles: true,
+          cancelable: true
+        });
+        element.dispatchEvent(keydown);
+        if (!keydown.defaultPrevented && command.key === "Enter") element.click();
+        element.dispatchEvent(new KeyboardEvent("keyup", {
+          key: command.key,
+          bubbles: true
+        }));
+        await reportCommandResult(command, {
+          executed: true,
+          result_status: "pressed",
+          element: snapshot
+        });
+        break;
+      }
+      case "navigate":
+        await reportCommandResult(command, { executed: true, result_status: "navigating" });
+        location.assign(command.destination_url);
+        break;
+      case "submit": {
+        const form = element instanceof HTMLFormElement
+          ? element
+          : element.form || element.closest("form");
+        if (!form) {
+          await reportCommandResult(command, {
+            executed: false,
+            result_status: "missing-form",
+            error: "target has no form"
+          });
+          break;
+        }
+        await reportCommandResult(command, {
+          executed: true,
+          result_status: "submitted",
+          element: snapshot
+        });
+        const submitter = element instanceof HTMLButtonElement || element instanceof HTMLInputElement
+          ? element
+          : undefined;
+        form.requestSubmit(submitter);
+        break;
       }
     }
   } catch (_) {

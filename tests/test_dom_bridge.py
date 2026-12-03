@@ -1,10 +1,14 @@
 import json
 import threading
+import urllib.error
 import urllib.request
 from datetime import UTC, datetime
 from http.server import ThreadingHTTPServer
 
 from screen_agent.dom_bridge import (
+    BRIDGE_HEADER,
+    BRIDGE_HEADER_VALUE,
+    cancel_dom_command,
     DomBridgeConfig,
     dom_command_status,
     make_handler,
@@ -79,6 +83,61 @@ def test_write_dom_command_can_request_artifact(tmp_path):
     assert payload["artifact_detail"] == "debug"
     assert payload["command_id"] == command_id
     assert payload["target"] == {"label": "Test Button", "role": "button"}
+
+
+def test_type_value_is_only_in_ephemeral_command(tmp_path):
+    command = tmp_path / "dom" / "command.json"
+    command_id = write_dom_command(
+        command,
+        "#name",
+        action="type",
+        value="private typed value",
+        target_url="https://example.test/form",
+    )
+
+    delivered = json.loads(command.read_text(encoding="utf-8"))
+    pending_text = pending_path_for(command).read_text(encoding="utf-8")
+    assert delivered["value"] == "private typed value"
+    assert "private typed value" not in pending_text
+    assert json.loads(pending_text)["commands"][command_id]["value_present"] is True
+    assert command.stat().st_mode & 0o777 == 0o600
+
+
+def test_cancel_dom_command_removes_typed_value(tmp_path):
+    command = tmp_path / "dom" / "command.json"
+    command_id = write_dom_command(command, "#name", action="type", value="private value")
+    cancel_dom_command(command, command_id)
+    assert not command.exists()
+    pending_text = pending_path_for(command).read_text(encoding="utf-8")
+    assert command_id not in json.loads(pending_text)["commands"]
+    assert "private value" not in pending_text
+
+
+def test_record_generic_dom_action_result_omits_typed_value(tmp_path):
+    command = tmp_path / "dom" / "command.json"
+    config = DomBridgeConfig(command_path=command)
+    command_id = write_dom_command(command, "#name", action="type", value="do not retain")
+
+    record_dom_command_result(
+        config,
+        {
+            "action": "type",
+            "command_id": command_id,
+            "selector": "#name",
+            "executed": True,
+            "result_status": "typed",
+        },
+    )
+
+    result_path = result_path_for(command, command_id)
+    result_text = result_path.read_text(encoding="utf-8")
+    pending_text = pending_path_for(command).read_text(encoding="utf-8")
+    assert "do not retain" not in result_text
+    assert "do not retain" not in pending_text
+    result = json.loads(result_text)
+    assert result["artifact_type"] == "dom-action-result"
+    assert result["executed"] is True
+    assert result["result_status"] == "typed"
 
 
 def test_record_dom_command_result_writes_sanitized_artifact(tmp_path):
@@ -303,10 +362,11 @@ def test_dom_bridge_http_command_flow(tmp_path):
             keep_artifact=True,
             target={"label": "Test Button"},
         )
-        with urllib.request.urlopen(
+        command_request = urllib.request.Request(
             f"{base_url}/command?url=https://example.test/fixture&title=Safe%20Fixture",
-            timeout=2,
-        ) as response:
+            headers={BRIDGE_HEADER: BRIDGE_HEADER_VALUE},
+        )
+        with urllib.request.urlopen(command_request, timeout=2) as response:
             payload = json.loads(response.read().decode("utf-8"))
         assert payload["command_id"] == command_id
 
@@ -324,7 +384,7 @@ def test_dom_bridge_http_command_flow(tmp_path):
                     "element": {"selector": "#test-button", "label": "Test Button"},
                 }
             ).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", BRIDGE_HEADER: BRIDGE_HEADER_VALUE},
             method="POST",
         )
         with urllib.request.urlopen(request, timeout=2) as response:
@@ -332,13 +392,61 @@ def test_dom_bridge_http_command_flow(tmp_path):
         assert result["ok"] is True
         assert result["artifact_path"]
 
-        with urllib.request.urlopen(f"{base_url}/command-status?id={command_id}", timeout=2) as response:
+        status_request = urllib.request.Request(
+            f"{base_url}/command-status?id={command_id}",
+            headers={BRIDGE_HEADER: BRIDGE_HEADER_VALUE},
+        )
+        with urllib.request.urlopen(status_request, timeout=2) as response:
             status = json.loads(response.read().decode("utf-8"))
         assert status["found"] is True
         assert status["status"] == "clicked"
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_dom_bridge_rejects_ordinary_web_request(tmp_path):
+    config = DomBridgeConfig(command_path=tmp_path / "dom" / "command.json")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(config))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{server.server_port}/command", timeout=2)
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 403
+        else:
+            raise AssertionError("bridge accepted an unauthenticated webpage request")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_absolute_target_url_rejects_lookalike_host(tmp_path):
+    registry = tmp_path / "tabs.json"
+    registry.write_text(
+        json.dumps(
+            {
+                "tabs": {
+                    "attacker": {
+                        "title": "Attacker",
+                        "url": "https://example.com.evil.test/path",
+                        "timestamp": datetime.now(UTC).isoformat(),
+                        "candidates": [],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    candidates, notes = read_dom_candidates(
+        tmp_path / "latest.json",
+        registry_path=registry,
+        target_url="https://example.com/path",
+        max_age_seconds=30,
+    )
+    assert candidates == []
+    assert "No fresh DOM tab matched" in notes[0]
 
 
 def test_read_dom_candidates_from_registry_target(tmp_path):

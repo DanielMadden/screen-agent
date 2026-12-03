@@ -4,15 +4,23 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
+import sys
 from dataclasses import asdict
+from pathlib import Path
+from urllib.parse import urlparse
 
 from screen_agent.artifacts import clean_artifacts, export_artifacts, list_artifacts, read_artifact
 from screen_agent.benchmark import run_replay_benchmark
 from screen_agent.backends import execute_with_backend, normalize_backend, propose_auto
 from screen_agent.capture import capture_screen, cleanup_capture, list_windows
 from screen_agent.config import load_settings
-from screen_agent.dom_bridge import DomBridgeConfig, serve_dom_bridge
+from screen_agent.dom_bridge import (
+    DomBridgeConfig,
+    cancel_dom_command,
+    serve_dom_bridge,
+    wait_dom_command_result,
+    write_dom_command,
+)
 from screen_agent.logging import append_trace, proposal_trace, result_trace
 from screen_agent.observation import observe
 from screen_agent.providers import provider_statuses
@@ -191,6 +199,131 @@ def cmd_click(args: argparse.Namespace) -> int:
     return 0 if result.executed else 3
 
 
+DOM_ACTIONS = {"click", "type", "select", "scroll", "press", "navigate", "submit"}
+ALLOWED_KEYS = {
+    "Enter",
+    "Tab",
+    "Escape",
+    "ArrowUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "PageUp",
+    "PageDown",
+    "Home",
+    "End",
+    " ",
+}
+
+
+def cmd_act(args: argparse.Namespace) -> int:
+    settings = load_settings()
+    if args.value is not None and args.value_stdin:
+        print_json({"executed": False, "error": "Use only one of --value or --value-stdin."})
+        return 2
+    value = sys.stdin.read() if args.value_stdin else args.value
+    if not args.approve:
+        print_json({"executed": False, "error": "Refusing DOM action without --approve."})
+        return 3
+    consequential = args.action == "submit" or (args.action == "press" and args.key == "Enter")
+    if consequential and not args.approve_consequential:
+        print_json(
+            {
+                "executed": False,
+                "error": (
+                    "Submission-capable actions require --approve-consequential immediately "
+                    "before execution."
+                ),
+            }
+        )
+        return 3
+    if args.action in {"type", "select"} and value is None:
+        print_json({"executed": False, "error": f"{args.action} requires --value."})
+        return 2
+    if args.action == "type" and len(value) > 10_000:
+        print_json({"executed": False, "error": "Typed value exceeds 10,000 characters."})
+        return 2
+    if args.action == "press" and args.key not in ALLOWED_KEYS:
+        print_json({"executed": False, "error": "Key is not allowlisted."})
+        return 2
+    if args.action == "navigate":
+        parsed = urlparse(args.destination_url or "")
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username:
+            print_json({"executed": False, "error": "navigate requires a safe absolute HTTP(S) URL."})
+            return 2
+    if args.action == "scroll" and not 1 <= args.pixels <= 4000:
+        print_json({"executed": False, "error": "scroll pixels must be between 1 and 4000."})
+        return 2
+
+    selector = None
+    target = None
+    metadata: dict[str, object] = {}
+    selector_actions = {"click", "type", "select", "press", "submit"}
+    if args.action in selector_actions:
+        _observation, proposal = propose_auto(
+            args.instruction,
+            "dom",
+            settings,
+            target_url=args.target_url,
+            target_title=args.target_title,
+        )
+        if proposal.target is None or proposal.risk_level == "blocked":
+            print_json({"executed": False, "error": "No matching DOM target."})
+            return 2
+        metadata = proposal.target.metadata
+        selector = metadata.get("selector")
+        if not isinstance(selector, str) or not selector:
+            print_json({"executed": False, "error": "Resolved DOM target has no selector."})
+            return 2
+        if args.action == "type" and metadata.get("input_type") in {
+            "password",
+            "hidden",
+            "file",
+        }:
+            print_json({"executed": False, "error": "Refusing to type into a sensitive field."})
+            return 3
+        target = {
+            "label": proposal.target.label,
+            "role": proposal.target.role,
+            "selector": selector,
+        }
+
+    command_path = settings.dom_state_path.parent / "command.json"
+    command_id = write_dom_command(
+        command_path,
+        selector,
+        action=args.action,
+        target_url=args.target_url or metadata.get("tab_url"),
+        target_title=args.target_title or metadata.get("tab_title"),
+        target=target,
+        value=value,
+        key=args.key if args.action == "press" else None,
+        direction=args.direction if args.action == "scroll" else None,
+        pixels=args.pixels if args.action == "scroll" else None,
+        destination_url=args.destination_url if args.action == "navigate" else None,
+        allow_consequential=args.approve_consequential,
+    )
+    result = wait_dom_command_result(
+        command_path,
+        command_id,
+        settings.dom_result_timeout_seconds,
+    )
+    if result is None:
+        cancel_dom_command(command_path, command_id)
+        print_json({"executed": False, "command_id": command_id, "error": "DOM action timed out."})
+        return 3
+    print_json(
+        {
+            "executed": bool(result.get("executed", result.get("clicked"))),
+            "command_id": command_id,
+            "action": args.action,
+            "result_status": result.get("result_status"),
+            "error": result.get("error"),
+        }
+    )
+    return 0 if result.get("executed", result.get("clicked")) else 3
+
+
 def cmd_bridge(args: argparse.Namespace) -> int:
     settings = load_settings()
     default_domains = DomBridgeConfig().sensitive_domains
@@ -203,6 +336,7 @@ def cmd_bridge(args: argparse.Namespace) -> int:
         registry_path=settings.dom_registry_path,
         command_path=settings.dom_state_path.parent / "command.json",
         artifact_dir=settings.dom_state_path.parent.parent / "artifacts" / "dom-clicks",
+        allow_unsafe_test_clients=args.allow_unsafe_test_clients,
         sensitive_domains=tuple(dict.fromkeys([*default_domains, *configured_domains, *cli_domains])),
     )
     serve_dom_bridge(config)
@@ -323,11 +457,39 @@ def build_parser() -> argparse.ArgumentParser:
     click.add_argument("--target-title", help="Target a DOM tab/report whose title contains this value.")
     click.set_defaults(func=cmd_click)
 
+    act = subcommands.add_parser("act", help="Execute one approved typed DOM action.")
+    act.add_argument("action", choices=sorted(DOM_ACTIONS))
+    act.add_argument("instruction", help="Human-readable target instruction.")
+    act.add_argument("--approve", action="store_true", help="Required for every live action.")
+    act.add_argument(
+        "--approve-consequential",
+        action="store_true",
+        help="Separately required immediately before form submission.",
+    )
+    act.add_argument("--value", help="Text or select option; never retained in result artifacts.")
+    act.add_argument(
+        "--value-stdin",
+        action="store_true",
+        help="Read the typed/select value from stdin so it is absent from process arguments.",
+    )
+    act.add_argument("--key", help="Allowlisted key for press.")
+    act.add_argument("--direction", choices=["up", "down"], default="down")
+    act.add_argument("--pixels", type=int, default=600)
+    act.add_argument("--destination-url", help="Absolute HTTP(S) URL for navigate.")
+    act.add_argument("--target-url", help="Current DOM tab URL selector.")
+    act.add_argument("--target-title", help="Current DOM tab title selector.")
+    act.set_defaults(func=cmd_act)
+
     bridge = subcommands.add_parser("bridge", help="Run local bridge services.")
     bridge_subcommands = bridge.add_subparsers(dest="bridge_command", required=True)
     bridge_serve = bridge_subcommands.add_parser("serve-dom", help="Serve the Chrome extension DOM bridge.")
     bridge_serve.add_argument("--host", default="127.0.0.1")
     bridge_serve.add_argument("--port", type=int, default=8765)
+    bridge_serve.add_argument(
+        "--allow-unsafe-test-clients",
+        action="store_true",
+        help=argparse.SUPPRESS,
+    )
     bridge_serve.add_argument(
         "--sensitive-domain",
         action="append",

@@ -172,7 +172,12 @@ def main() -> int:
         "SCREEN_AGENT_TRACE_PATH": str(runtime_dir / "traces.jsonl"),
     }
     bridge = subprocess.Popen(
-        [str(ROOT / ".venv/bin/screen-agent"), "bridge", "serve-dom"],
+        [
+            str(ROOT / ".venv/bin/screen-agent"),
+            "bridge",
+            "serve-dom",
+            "--allow-unsafe-test-clients",
+        ],
         cwd=ROOT,
         env=env,
         stdout=subprocess.PIPE,

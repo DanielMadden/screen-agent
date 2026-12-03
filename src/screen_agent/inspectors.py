@@ -254,6 +254,7 @@ def normalize_dom_candidates(payload: dict[str, Any], limit: int = 400) -> list[
                     "locator_candidates": item.get("locatorCandidates") or [],
                     "tab_url": payload.get("url"),
                     "tab_title": payload.get("title"),
+                    "input_type": item.get("inputType"),
                 },
             ).normalized()
         )

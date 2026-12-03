@@ -7,7 +7,17 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 TargetSource = Literal["accessibility", "ocr", "vision", "dom", "manual"]
-ActionType = Literal["click", "type", "scroll", "wait", "none"]
+ActionType = Literal[
+    "click",
+    "type",
+    "select",
+    "scroll",
+    "press",
+    "navigate",
+    "submit",
+    "wait",
+    "none",
+]
 RiskLevel = Literal["safe", "confirm", "blocked"]
 BackendName = Literal["auto", "dom", "accessibility", "window-vision", "cursor"]
 CaptureMode = Literal["screen", "active-window", "window"]
